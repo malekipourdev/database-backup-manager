@@ -28,6 +28,10 @@ class S3Space(Base):
     domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
     web_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     web_site_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # The panel's own access key, to show and manage the files in the space; the secret is
+    # stored encrypted and never leaves the panel (the keys page does not list this key).
+    panel_key_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    panel_key_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     installed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)

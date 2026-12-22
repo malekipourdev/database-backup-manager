@@ -11,6 +11,7 @@ import threading
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
+from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -38,6 +39,7 @@ from mbp.agent.host import HostProbe
 from mbp.agent.hostexec import DockerHostRunner
 from mbp.agent.s3 import ACTIONS as S3_ACTIONS
 from mbp.agent.s3 import S3Manager
+from mbp.agent.s3_objects import S3Objects
 from mbp.agent.webmanage import WebManager
 from mbp.backups import dump_command
 from mbp.security import agent_auth
@@ -140,6 +142,33 @@ class S3Grant(S3KeyId):
     read: bool = False
     write: bool = False
     owner: bool = False
+
+
+class S3Access(BaseModel):
+    """The panel's own access key for the space, sent with every call (the agent keeps none)."""
+
+    key_id: str = Field(max_length=40)
+    secret: str = Field(max_length=100)
+    bucket: str = Field(max_length=63)
+
+
+class S3List(S3Access):
+    prefix: str = Field(default="", max_length=1024)
+    token: str | None = Field(default=None, max_length=2000)
+    limit: int = Field(default=100, ge=1, le=200)
+
+
+class S3Object(S3Access):
+    key: str = Field(min_length=1, max_length=1024)
+
+
+class S3Prefix(S3Access):
+    prefix: str = Field(min_length=1, max_length=1024)
+
+
+class S3Share(S3Object):
+    endpoint: str = Field(max_length=300, pattern=r"^https?://[A-Za-z0-9.:\[\]-]+$")
+    expires: int = Field(ge=60, le=7 * 24 * 3600)
 
 
 class HelloRequest(BaseModel):
@@ -250,6 +279,7 @@ def create_agent_app(
     token = settings.token()
     remote = settings.remote
     s3 = s3 or S3Manager(docker, remote=remote, network=settings.s3_network)
+    s3_files = S3Objects(s3.data_url)
     cache = StatsCache()
     pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="mbp-agent")
     app = FastAPI(title="MBP agent", docs_url=None, redoc_url=None, openapi_url=None)
@@ -416,7 +446,13 @@ def create_agent_app(
     @app.get("/v1/capabilities", dependencies=auth)
     def capabilities() -> dict:
         # folders: projects in <projects dir>/<folder>/<name>, moved there on deploy.
-        return {"deploy_modes": list(DEPLOY_MODES), "folders": True, "s3": True, "s3_buckets": True}
+        return {
+            "deploy_modes": list(DEPLOY_MODES),
+            "folders": True,
+            "s3": True,
+            "s3_buckets": True,
+            "s3_objects": True,
+        }
 
     @app.get("/v1/deploy/{job_id}/images", dependencies=auth)
     def deploy_images(job_id: str) -> StreamingResponse:
@@ -608,6 +644,64 @@ def create_agent_app(
         return s3.set_grant(
             body.admin_token, body.bucket, body.key_id, body.read, body.write, body.owner
         )
+
+    # --- the files of the S3 space ---
+
+    @app.post("/v1/s3/objects/list", dependencies=auth)
+    def s3_objects_list(body: S3List) -> dict:
+        return s3_files.list(
+            body.key_id, body.secret, body.bucket, body.prefix, body.token, body.limit
+        )
+
+    @app.post("/v1/s3/objects/folder", dependencies=auth)
+    def s3_objects_folder(body: S3Object) -> dict:
+        s3_files.make_folder(body.key_id, body.secret, body.bucket, body.key)
+        return {}
+
+    @app.post("/v1/s3/objects/head", dependencies=auth)
+    def s3_objects_head(body: S3Object) -> dict:
+        return s3_files.head(body.key_id, body.secret, body.bucket, body.key)
+
+    @app.post("/v1/s3/objects/delete", dependencies=auth)
+    def s3_objects_delete(body: S3Object) -> dict:
+        s3_files.delete(body.key_id, body.secret, body.bucket, body.key)
+        return {}
+
+    @app.post("/v1/s3/objects/delete-prefix", dependencies=auth)
+    def s3_objects_delete_prefix(body: S3Prefix) -> dict:
+        return {
+            "deleted": s3_files.delete_prefix(body.key_id, body.secret, body.bucket, body.prefix)
+        }
+
+    @app.post("/v1/s3/objects/share", dependencies=auth)
+    def s3_objects_share(body: S3Share) -> dict:
+        url = s3_files.presign(
+            body.key_id, body.secret, body.endpoint, body.bucket, body.key, body.expires
+        )
+        return {"url": url}
+
+    @app.post("/v1/s3/objects/download", dependencies=auth)
+    def s3_objects_download(body: S3Object) -> StreamingResponse:
+        info, chunks = s3_files.open_download(body.key_id, body.secret, body.bucket, body.key)
+        return StreamingResponse(
+            chunks,
+            media_type="application/octet-stream",
+            headers={"Content-Length": str(info["size"]), "X-S3-Content-Type": info["type"]},
+        )
+
+    @app.post("/v1/s3/objects/upload", dependencies=auth)
+    async def s3_objects_upload(
+        request: Request,
+        x_s3_key_id: str = Header(),
+        x_s3_secret: str = Header(),
+        x_s3_bucket: str = Header(max_length=63),
+        x_s3_key: str = Header(max_length=3200),
+    ) -> dict:
+        key = unquote(x_s3_key)
+        if not key or len(key.encode()) > 1024:
+            raise DockerError("invalid_object_key", 422)
+        size = await s3_files.upload(x_s3_key_id, x_s3_secret, x_s3_bucket, key, request.stream())
+        return {"size": size}
 
     # --- databases on this server ---
 

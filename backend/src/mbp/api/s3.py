@@ -1,7 +1,11 @@
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Literal
+from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -111,6 +115,36 @@ class S3QuotaIn(BaseModel):
     max_objects: int | None = Count
 
 
+class S3Folder(BaseModel):
+    prefix: str
+    name: str
+
+
+class S3File(BaseModel):
+    key: str
+    name: str
+    size: int
+    modified: datetime
+
+
+class S3Listing(BaseModel):
+    prefix: str
+    folders: list[S3Folder]
+    files: list[S3File]
+    # Pass it back as `token` for the next page; null on the last one.
+    next_token: str | None
+
+
+class S3FolderIn(BaseModel):
+    prefix: str = Field(default="", max_length=1024)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class S3ShareIn(BaseModel):
+    key: str = Field(min_length=1, max_length=1024)
+    expires_in: int = Field(default=3600, ge=60, le=7 * 24 * 3600)
+
+
 class S3BucketAccess(BaseModel):
     name: str
     read: bool
@@ -212,6 +246,115 @@ def create_bucket(
     return svc.create_bucket(
         body.name, body.max_size, body.max_objects, actor=who.name, source=who.source
     )
+
+
+@router.get("/s3/buckets/{name}/objects", response_model=S3Listing)
+def list_objects(
+    name: str = BucketName,
+    prefix: str = Query(default="", max_length=1024),
+    token: str | None = Query(default=None, max_length=2000),
+    limit: int = Query(default=100, ge=1, le=200),
+    svc: S3Service = Depends(service),
+) -> dict:
+    """One page of a folder (`prefix` ends with `/`): its sub-folders, then its files."""
+    return svc.list_objects(name, prefix, token, limit)
+
+
+@router.post("/s3/buckets/{name}/folders", response_model=S3Folder, status_code=201)
+def make_folder(
+    body: S3FolderIn,
+    name: str = BucketName,
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> dict:
+    result = svc.make_folder(name, body.prefix, body.name, actor=who.name, source=who.source)
+    return {"prefix": result["prefix"], "name": body.name.strip()}
+
+
+@router.delete("/s3/buckets/{name}/folders")
+def delete_folder(
+    name: str = BucketName,
+    prefix: str = Query(min_length=1, max_length=1024),
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> dict:
+    """A folder and everything in it; the answer says how many files went."""
+    return svc.delete_folder(name, prefix, actor=who.name, source=who.source)
+
+
+@router.delete("/s3/buckets/{name}/objects", status_code=204)
+def delete_object(
+    name: str = BucketName,
+    key: str = Query(min_length=1, max_length=1024),
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> None:
+    svc.delete_object(name, key, actor=who.name, source=who.source)
+
+
+@router.get("/s3/buckets/{name}/download")
+def download_object(
+    name: str = BucketName,
+    key: str = Query(min_length=1, max_length=1024),
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> StreamingResponse:
+    """A file's bytes. Always an attachment: a stored page must never run in the panel."""
+    info, response = svc.open_download(name, key, actor=who.name, source=who.source)
+
+    def chunks() -> Iterator[bytes]:
+        try:
+            yield from response.iter_raw(1024 * 1024)
+        finally:
+            response.close()
+
+    filename = key.rsplit("/", 1)[-1]
+    return StreamingResponse(
+        chunks(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Length": str(info["size"]),
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+            "X-Content-Type-Options": "nosniff",
+            "X-Object-Type": quote(info["type"], safe="/;=+.-"),
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "sandbox",
+        },
+    )
+
+
+@router.put("/s3/buckets/{name}/upload", status_code=201)
+def upload_object(
+    request: Request,
+    name: str = BucketName,
+    key: str = Query(min_length=1, max_length=1024),
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> dict:
+    """The request body, as it is, becomes the file `key` (replacing one of that name)."""
+
+    def chunks() -> Iterator[bytes]:
+        body = request.stream().__aiter__()
+        while True:
+            try:
+                chunk = anyio.from_thread.run(body.__anext__)
+            except StopAsyncIteration:
+                return
+            if chunk:
+                yield chunk
+
+    return svc.upload(name, key, chunks(), actor=who.name, source=who.source)
+
+
+@router.post("/s3/buckets/{name}/share")
+def share_object(
+    body: S3ShareIn,
+    name: str = BucketName,
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> dict:
+    """A temporary download link for a file (needs the space's HTTPS domain)."""
+    return svc.share(name, body.key, body.expires_in, actor=who.name, source=who.source)
 
 
 @router.put("/s3/buckets/{name}/quota", response_model=S3Bucket)

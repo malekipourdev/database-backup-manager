@@ -458,6 +458,29 @@ Changes apply immediately. Taking the rights away, or deleting the key, stops it
 
 > ! Never paste a secret key into a chat or ticket. If it leaked, delete the key and create another.
 
+@@article s3-files /s3
+@title Browsing and managing files
+@summary Folders, upload, download, preview, share links and deleting, from the panel.
+Under **S3 storage → Files** you manage what is inside a bucket without any other tool.
+
+1. Choose the **bucket** at the top. The path under it shows where you are; press a part of it to go back.
+2. **New folder** creates a folder in the current one. (In S3 a folder is only a name prefix; an empty folder is kept by a small marker.)
+3. **Upload files** (or drop files on the list) uploads into the current folder. Several files go one after another with a progress bar; **Cancel** stops one. Uploading a name that already exists **replaces** it.
+4. On each file: **Download**, **Preview** (images and text files up to 2 MB), **Share link** and **Delete**. Deleting a folder deletes everything inside it, after you confirm.
+
+## Share links
+
+**Share link** makes a temporary address anyone can use to download that one file, without a key, until it expires (10 minutes to 7 days). It needs the space's **HTTPS domain** ([guide](#s3-domain)) because the link must work from outside. Do not post a link where you do not trust everyone.
+
+## Good to know
+
+- The panel reads the files with **its own access key** (named `mbp-panel`). It is made on first use, kept encrypted, given read and write rights on a bucket when you first open it, and **never shown** in the Access keys tab. It cannot be edited or deleted there.
+- Files always download as attachments, never as web pages, so a stored HTML file cannot run inside the panel.
+- Everything you change here (folders, uploads, deletions, downloads, share links) is recorded in the activity log, and the server's read-only setting blocks changes but not looking.
+- Uploading through the panel is for convenience. Large or many files are faster straight to S3 with your tools ([connecting a project](#s3-connect)).
+- If the panel sits behind your own nginx, it may refuse big uploads (error 413). In that nginx site add `client_max_body_size 0;` and `proxy_request_buffering off;`.
+- Deleting is permanent: the space does not keep older versions or a recycle bin.
+
 @@article s3-domain /s3
 @title Reaching the space from other servers (domain and HTTPS)
 @summary Give the space a domain with a free certificate so projects on any server can use it.
@@ -1547,24 +1570,31 @@ Paths are under `/api/v1`. `{kind}` is `nginx` or `apache`; `{ref}` a container'
 
 ## S3 storage
 
-| Method | Path                       | What it does                                             | Scope      |
-| ------ | -------------------------- | -------------------------------------------------------- | ---------- |
-| GET    | `/s3`                      | The server's S3 space: state, version, uptime, domain    | `s3:read`  |
-| GET    | `/s3/logs`                 | The S3 service's last log lines (`?tail=`)               | `s3:read`  |
-| POST   | `/s3/install`              | Install the space (one per server)                       | `s3:write` |
-| POST   | `/s3/{action}`             | `start`, `stop` or `remove` (remove keeps the data)      | `s3:write` |
-| POST   | `/s3/delete-data`          | Delete a removed space's data; the body names the server | `s3:write` |
-| GET    | `/s3/buckets`              | Buckets with size, limits and the keys that may use them | `s3:read`  |
-| POST   | `/s3/buckets`              | Create a bucket (optional `max_size`, `max_objects`)     | `s3:write` |
-| PUT    | `/s3/buckets/{name}/quota` | Set or clear a bucket's limits                           | `s3:write` |
-| DELETE | `/s3/buckets/{name}`       | Delete an empty bucket (`?confirm=` repeats its name)    | `s3:write` |
-| GET    | `/s3/keys`                 | Access keys and the buckets each may use                 | `s3:read`  |
-| POST   | `/s3/keys`                 | Create a key; the secret is returned only this once      | `s3:write` |
-| DELETE | `/s3/keys/{key_id}`        | Delete a key                                             | `s3:write` |
-| PUT    | `/s3/grants`               | What a key may do in a bucket: read, write, owner        | `s3:write` |
-| PUT    | `/s3/domain`               | Serve the space on a domain through nginx or Apache      | `s3:write` |
-| POST   | `/s3/domain/certificate`   | Get its Let's Encrypt certificate (a job; poll it)       | `s3:write` |
-| DELETE | `/s3/domain`               | Stop serving the space on its domain                     | `s3:write` |
+| Method | Path                          | What it does                                               | Scope      |
+| ------ | ----------------------------- | ---------------------------------------------------------- | ---------- |
+| GET    | `/s3`                         | The server's S3 space: state, version, uptime, domain      | `s3:read`  |
+| GET    | `/s3/logs`                    | The S3 service's last log lines (`?tail=`)                 | `s3:read`  |
+| POST   | `/s3/install`                 | Install the space (one per server)                         | `s3:write` |
+| POST   | `/s3/{action}`                | `start`, `stop` or `remove` (remove keeps the data)        | `s3:write` |
+| POST   | `/s3/delete-data`             | Delete a removed space's data; the body names the server   | `s3:write` |
+| GET    | `/s3/buckets`                 | Buckets with size, limits and the keys that may use them   | `s3:read`  |
+| POST   | `/s3/buckets`                 | Create a bucket (optional `max_size`, `max_objects`)       | `s3:write` |
+| PUT    | `/s3/buckets/{name}/quota`    | Set or clear a bucket's limits                             | `s3:write` |
+| DELETE | `/s3/buckets/{name}`          | Delete an empty bucket (`?confirm=` repeats its name)      | `s3:write` |
+| GET    | `/s3/keys`                    | Access keys and the buckets each may use                   | `s3:read`  |
+| POST   | `/s3/keys`                    | Create a key; the secret is returned only this once        | `s3:write` |
+| DELETE | `/s3/keys/{key_id}`           | Delete a key                                               | `s3:write` |
+| PUT    | `/s3/grants`                  | What a key may do in a bucket: read, write, owner          | `s3:write` |
+| GET    | `/s3/buckets/{name}/objects`  | One page of a folder (`?prefix=` ends with `/`, `?token=`) | `s3:read`  |
+| POST   | `/s3/buckets/{name}/folders`  | Create a folder (`prefix`, `name`)                         | `s3:write` |
+| DELETE | `/s3/buckets/{name}/folders`  | Delete a folder and everything in it (`?prefix=`)          | `s3:write` |
+| DELETE | `/s3/buckets/{name}/objects`  | Delete a file (`?key=`)                                    | `s3:write` |
+| GET    | `/s3/buckets/{name}/download` | Download a file (`?key=`)                                  | `s3:read`  |
+| PUT    | `/s3/buckets/{name}/upload`   | Upload: the body is the file (`?key=`)                     | `s3:write` |
+| POST   | `/s3/buckets/{name}/share`    | A temporary download link (needs the HTTPS domain)         | `s3:write` |
+| PUT    | `/s3/domain`                  | Serve the space on a domain through nginx or Apache        | `s3:write` |
+| POST   | `/s3/domain/certificate`      | Get its Let's Encrypt certificate (a job; poll it)         | `s3:write` |
+| DELETE | `/s3/domain`                  | Stop serving the space on its domain                       | `s3:write` |
 
 ## Alerts
 

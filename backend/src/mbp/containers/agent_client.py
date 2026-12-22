@@ -188,6 +188,54 @@ class AgentClient:
         """Buckets, keys and grants of the space; the payload carries the admin token."""
         return self._call("POST", f"/v1/s3/admin/{path}", S3_PASSED_ON, json=payload)
 
+    def s3_objects(self, path: str, payload: dict) -> dict:
+        """The space's files; the payload carries the panel's own access key."""
+        return self._call("POST", f"/v1/s3/objects/{path}", S3_PASSED_ON, json=payload)
+
+    def s3_download(self, payload: dict) -> tuple[dict, httpx.Response]:
+        """Headers and the open response of a file; the caller reads and closes it."""
+        kwargs: dict = {}
+        if self._auth is not None:
+            kwargs["auth"] = self._auth
+        timeout = httpx.Timeout(40.0, read=IMAGE_TIMEOUT)
+        request = self._client.build_request(
+            "POST",
+            "/v1/s3/objects/download",
+            json=payload,
+            headers=self._headers,
+            timeout=timeout,
+        )
+        try:
+            response = self._client.send(request, stream=True, **kwargs)
+        except httpx.TransportError as exc:
+            raise _transport_error(exc) from exc
+        if response.status_code >= 400:
+            try:
+                response.read()
+                raise self._error(response, S3_PASSED_ON)
+            finally:
+                response.close()
+        return {
+            "size": int(response.headers.get("content-length", 0)),
+            "type": response.headers.get("x-s3-content-type", "application/octet-stream"),
+        }, response
+
+    def s3_upload(self, headers: dict, chunks) -> dict:
+        """Streams a file into the space; the headers carry the key, bucket and object name."""
+        kwargs: dict = {"headers": {**self._headers, **headers}}
+        if self._auth is not None:
+            kwargs["auth"] = self._auth
+        timeout = httpx.Timeout(40.0, read=IMAGE_TIMEOUT, write=IMAGE_TIMEOUT)
+        try:
+            response = self._client.post(
+                "/v1/s3/objects/upload", content=chunks, timeout=timeout, **kwargs
+            )
+        except httpx.TransportError as exc:
+            raise _transport_error(exc) from exc
+        if response.status_code >= 400:
+            raise self._error(response, S3_PASSED_ON)
+        return response.json()
+
     def s3_action(self, action: str) -> dict:
         return self._call("POST", f"/v1/s3/{action}", S3_PASSED_ON, timeout=S3_INSTALL_TIMEOUT)
 

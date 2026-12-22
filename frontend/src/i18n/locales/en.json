@@ -233,7 +233,17 @@
     "s3_domain_set": "A domain still points at this space. Remove the domain first.",
     "s3_needs_reinstall": "Remove the S3 service and install it again (data is kept) so it can be served on a domain.",
     "s3_no_domain": "This space has no domain.",
-    "config_test_failed": "The web server refused the new site; nothing was changed."
+    "config_test_failed": "The web server refused the new site; nothing was changed.",
+    "s3_object_not_found": "That file or folder does not exist.",
+    "s3_object_denied": "The panel's access to this bucket was refused.",
+    "s3_object_error": "The storage refused the request.",
+    "s3_quota_exceeded": "The bucket's size or object limit is reached.",
+    "s3_internal_key": "This key belongs to the panel itself and cannot be changed.",
+    "s3_no_public_endpoint": "Share links need the space's HTTPS domain: set it up in the Domain tab first.",
+    "invalid_object_key": "That path is not valid.",
+    "invalid_folder_name": "A folder name cannot be empty or contain a slash.",
+    "upload_cancelled": "The upload was cancelled.",
+    "upload_too_large": "The web server in front of the panel refuses files this big."
   },
   "validation": {
     "required": "This field is required.",
@@ -2023,7 +2033,8 @@
       "space": "Space",
       "buckets": "Buckets",
       "keys": "Access keys",
-      "domain": "Domain"
+      "domain": "Domain",
+      "files": "Files"
     },
     "needsRunning": "Install the S3 space and make sure it is running to manage buckets and keys.",
     "levels": {
@@ -2120,6 +2131,51 @@
       "removeTitle": "Stop serving the space on this domain?",
       "removeBody": "{{domain}} stops working at once and projects that use it lose access. The site file is kept but switched off; the space and its data are untouched.",
       "removed": "The domain is removed."
+    },
+    "files": {
+      "noBuckets": "Create a bucket first (Buckets tab); its files will be shown here.",
+      "bucket": "Bucket",
+      "newFolder": "New folder",
+      "upload": "Upload files",
+      "folderName": "Folder name",
+      "create": "Create",
+      "name": "Name",
+      "size": "Size",
+      "modified": "Modified",
+      "empty": "This folder is empty. Upload files or drop them here.",
+      "dropHint": "Drop files here to upload them to this folder. Large files can take a while; keep the page open.",
+      "more": "Show more",
+      "delete": "Delete",
+      "download": "Download",
+      "preview": "Preview",
+      "share": "Share link",
+      "noShare": "Share links need the space's HTTPS domain (Domain tab).",
+      "deleted": "The file is deleted.",
+      "folderDeleted": "The folder is deleted ({{count}} files).",
+      "deleteFileTitle": "Delete this file?",
+      "deleteFileBody": "{{name}} will be deleted for good. It is not kept anywhere else.",
+      "deleteFolderTitle": "Delete this folder?",
+      "deleteFolderBody": "The folder {{name}} and everything inside it will be deleted for good.",
+      "cancel": "Cancel",
+      "cancelled": "Cancelled",
+      "clearUploads": "Clear the list",
+      "upState": {
+        "waiting": "Waiting",
+        "running": "Uploading",
+        "done": "Done",
+        "failed": "Failed"
+      },
+      "shareTitle": "Share {{name}}",
+      "shareIntro": "Anyone with the link can download this file until it expires. Do not post it anywhere you do not trust.",
+      "expires": "Link is valid for",
+      "link": "Link",
+      "makeLink": "Make the link",
+      "expiry": {
+        "min10": "10 minutes",
+        "hour1": "1 hour",
+        "day1": "1 day",
+        "day7": "7 days"
+      }
     }
   }
 }

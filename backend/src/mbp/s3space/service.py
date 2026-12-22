@@ -9,6 +9,7 @@ import logging
 import re
 import secrets
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -31,6 +32,7 @@ ACTIONS = ("start", "stop", "remove")
 ENDPOINT_LOCAL = "http://mbp-s3:3900"
 ENDPOINT_REMOTE = "http://127.0.0.1:3900"
 REGION = "garage"
+PANEL_KEY_NAME = "mbp-panel"
 DOMAIN_RE = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
 # States in which a new installation is allowed.
 REINSTALLABLE = ("removed", "failed")
@@ -45,7 +47,7 @@ class S3Service:
 
     # --- reading ---
 
-    def _capable(self, buckets: bool = False) -> None:
+    def _capable(self, buckets: bool = False, objects: bool = False) -> None:
         """Raises a clear error when this server's agent cannot manage S3 (and its buckets)."""
         try:
             caps = self.agent.capabilities()
@@ -53,7 +55,11 @@ class S3Service:
             if exc.code == "agent_unreachable" and self.server.is_local:
                 raise ApiError(503, "s3_local_agent_off") from exc
             raise
-        if not caps.get("s3") or (buckets and not caps.get("s3_buckets")):
+        if (
+            not caps.get("s3")
+            or (buckets and not caps.get("s3_buckets"))
+            or (objects and not caps.get("s3_objects"))
+        ):
             raise ApiError(409, "agent_outdated")
 
     def view(self) -> dict:
@@ -283,11 +289,20 @@ class S3Service:
         self._capable(buckets=True)
         return self.agent.s3_admin(path, {"admin_token": self._token(), **payload})
 
+    def _internal_id(self) -> str | None:
+        row = self.repo.get(self.server.id)
+        return row.panel_key_id if row else None
+
     def buckets(self) -> list[dict]:
-        return self._admin("buckets/list")["buckets"]
+        hidden = self._internal_id()
+        buckets = self._admin("buckets/list")["buckets"]
+        for bucket in buckets:
+            bucket["keys"] = [k for k in bucket.get("keys", []) if k["id"] != hidden]
+        return buckets
 
     def keys(self) -> list[dict]:
-        return self._admin("keys/list")["keys"]
+        hidden = self._internal_id()
+        return [k for k in self._admin("keys/list")["keys"] if k["id"] != hidden]
 
     def create_bucket(
         self, name: str, max_size: int | None, max_objects: int | None, *, actor: str, source: str
@@ -332,6 +347,8 @@ class S3Service:
         return key
 
     def delete_key(self, key_id: str, *, actor: str, source: str) -> None:
+        if key_id == self._internal_id():
+            raise ApiError(409, "s3_internal_key")
         self._change(
             "key_delete", actor, source, key_id, lambda: self._admin("keys/delete", key_id=key_id)
         )
@@ -347,6 +364,8 @@ class S3Service:
         actor: str,
         source: str,
     ) -> dict:
+        if key_id == self._internal_id():
+            raise ApiError(409, "s3_internal_key")
         flags = "".join(c for c, on in (("r", read), ("w", write), ("o", owner)) if on) or "-"
         return self._change(
             "grant_set",
@@ -452,3 +471,170 @@ class S3Service:
     def _domain_name(self) -> str:
         row = self.repo.get(self.server.id)
         return row.domain if row and row.domain else ""
+
+    # --- the files in a bucket, through the panel's own key ---
+
+    def _panel_key(self) -> tuple[str, str]:
+        """The panel's own key (made on first use): its id and secret."""
+        row = self.repo.get(self.server.id)
+        if row is not None and row.panel_key_id and row.panel_key_secret_encrypted:
+            secret = crypto.decrypt(row.panel_key_secret_encrypted)
+            register_secret(secret)
+            return row.panel_key_id, secret
+        key = self._admin("keys/create", name=PANEL_KEY_NAME)
+        register_secret(key["secret_key"])
+        row = self.repo.get(self.server.id)
+        row.panel_key_id = key["id"]
+        row.panel_key_secret_encrypted = crypto.encrypt(key["secret_key"])
+        self.db.commit()
+        return key["id"], key["secret_key"]
+
+    def _ensure_access(self, bucket: str) -> None:
+        """Lets the panel's key read and write this bucket (it has no rights until granted)."""
+        key_id, _ = self._panel_key()
+        known = {b["name"] for b in self._admin("buckets/list")["buckets"]}
+        if bucket not in known:
+            raise ApiError(404, "s3_not_found")
+        self._admin("grants", bucket=bucket, key_id=key_id, read=True, write=True, owner=False)
+
+    def _access(self, bucket: str) -> dict:
+        self._capable(buckets=True, objects=True)
+        self._token()
+        key_id, secret = self._panel_key()
+        return {"key_id": key_id, "secret": secret, "bucket": bucket}
+
+    def _files(self, bucket: str, path: str, **extra) -> dict:
+        """One call about the files; the panel's key is granted the bucket the first time."""
+        payload = {**self._access(bucket), **extra}
+        try:
+            return self.agent.s3_objects(path, payload)
+        except ApiError as exc:
+            if exc.code != "s3_object_denied":
+                raise
+        self._ensure_access(bucket)
+        return self.agent.s3_objects(path, payload)
+
+    @staticmethod
+    def _valid_key(key: str) -> str:
+        if (
+            not key
+            or key.startswith("/")
+            or len(key.encode()) > 1024
+            or any(ord(c) < 32 or ord(c) == 127 for c in key)
+        ):
+            raise ApiError(422, "invalid_object_key", fields={"key": "invalid_object_key"})
+        return key
+
+    @staticmethod
+    def _valid_prefix(prefix: str) -> str:
+        if prefix and not prefix.endswith("/"):
+            raise ApiError(422, "invalid_object_key", fields={"prefix": "invalid_object_key"})
+        if prefix:
+            S3Service._valid_key(prefix)
+        return prefix
+
+    def list_objects(self, bucket: str, prefix: str, token: str | None, limit: int) -> dict:
+        prefix = self._valid_prefix(prefix)
+        page = self._files(bucket, "list", prefix=prefix, token=token, limit=limit)
+        return {
+            "prefix": prefix,
+            "folders": [
+                {"prefix": p, "name": p[len(prefix) :].rstrip("/")} for p in page["folders"]
+            ],
+            "files": [{**f, "name": f["key"][len(prefix) :]} for f in page["files"]],
+            "next_token": page["next_token"],
+        }
+
+    def make_folder(self, bucket: str, prefix: str, name: str, *, actor: str, source: str) -> dict:
+        prefix = self._valid_prefix(prefix)
+        clean = name.strip()
+        if (
+            not clean
+            or "/" in clean
+            or clean in (".", "..")
+            or len(clean.encode()) > 255
+            or any(ord(c) < 32 or ord(c) == 127 for c in clean)
+        ):
+            raise ApiError(422, "invalid_folder_name", fields={"name": "invalid_folder_name"})
+        key = self._valid_key(f"{prefix}{clean}/")
+
+        def work() -> dict:
+            self._ensure_access(bucket)
+            self._files(bucket, "folder", key=key)
+            return {"prefix": key}
+
+        return self._run("folder_create", actor, source, work, target=f"{bucket}/{key}", view=False)
+
+    def delete_object(self, bucket: str, key: str, *, actor: str, source: str) -> None:
+        key = self._valid_key(key)
+
+        def work() -> dict:
+            self._ensure_access(bucket)
+            return self._files(bucket, "delete", key=key)
+
+        self._run("object_delete", actor, source, work, target=f"{bucket}/{key}", view=False)
+
+    def delete_folder(self, bucket: str, prefix: str, *, actor: str, source: str) -> dict:
+        prefix = self._valid_prefix(prefix)
+        if not prefix:
+            raise ApiError(422, "invalid_object_key", fields={"prefix": "invalid_object_key"})
+
+        def work() -> dict:
+            self._ensure_access(bucket)
+            return self._files(bucket, "delete-prefix", prefix=prefix)
+
+        return self._run(
+            "folder_delete", actor, source, work, target=f"{bucket}/{prefix}", view=False
+        )
+
+    def object_info(self, bucket: str, key: str) -> dict:
+        return self._files(bucket, "head", key=self._valid_key(key))
+
+    def open_download(self, bucket: str, key: str, *, actor: str, source: str):
+        """(info, open response) of a file; the caller streams it and closes it."""
+        key = self._valid_key(key)
+        payload = self._access(bucket)
+        payload["key"] = key
+        try:
+            result = self.agent.s3_download(payload)
+        except ApiError as exc:
+            if exc.code != "s3_object_denied":
+                self._audit(actor, source, "object_get", exc.code, f"{bucket}/{key}")
+                raise
+            self._ensure_access(bucket)
+            result = self.agent.s3_download(payload)
+        self._audit(actor, source, "object_get", "ok", f"{bucket}/{key}")
+        return result
+
+    def upload(self, bucket: str, key: str, chunks, *, actor: str, source: str) -> dict:
+        key = self._valid_key(key)
+
+        def work() -> dict:
+            self._capable(buckets=True, objects=True)
+            self._ensure_access(bucket)
+            access = self._access(bucket)
+            headers = {
+                "X-S3-Key-Id": access["key_id"],
+                "X-S3-Secret": access["secret"],
+                "X-S3-Bucket": bucket,
+                "X-S3-Key": quote(key, safe="/"),
+            }
+            return self.agent.s3_upload(headers, chunks)
+
+        return self._run("object_upload", actor, source, work, target=f"{bucket}/{key}", view=False)
+
+    def share(self, bucket: str, key: str, expires: int, *, actor: str, source: str) -> dict:
+        """A link that downloads the file until it expires; needs the space's HTTPS domain."""
+        key = self._valid_key(key)
+
+        def work() -> dict:
+            row = self.repo.get(self.server.id)
+            if row is None or not row.domain or not self._https(row):
+                raise ApiError(409, "s3_no_public_endpoint")
+            self._files(bucket, "head", key=key)
+            result = self._files(
+                bucket, "share", key=key, endpoint=f"https://{row.domain}", expires=expires
+            )
+            return {"url": result["url"], "expires_in": expires}
+
+        return self._run("object_share", actor, source, work, target=f"{bucket}/{key}", view=False)

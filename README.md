@@ -875,6 +875,7 @@ runs. One space per server; it follows the server switcher.
 
 The **Space** tab installs, shows the state, version, uptime and logs of, starts, stops and
 removes the space. The **Buckets** and **Access keys** tabs manage what is inside it, and the
+**Files** tab browses a bucket (folders, upload, download, preview, temporary share links, delete) and the
 **Domain** tab makes the space reachable from other servers (see below).
 
 ### Buckets and keys for your projects
@@ -908,6 +909,13 @@ removes the space. The **Buckets** and **Access keys** tabs manage what is insid
   the panel cannot choose another. Only signed requests are served; the admin API is not proxied.
   Uploads are not size-limited by the proxy. While a domain is set, *Delete data* is refused.
   A space installed before this feature must be removed and installed again (data is kept).
+- **Files tab.** The panel reads and writes the files with its own access key (`mbp-panel`), made
+  on first use, stored encrypted, granted read and write per bucket when it is first opened and
+  hidden from the Access keys tab (it cannot be edited or deleted there). Uploads and downloads
+  are streamed through the agent; downloads are always sent as attachments with `nosniff` and a
+  sandbox policy so stored HTML never runs in the panel. Changes and downloads are audited and
+  follow the server's read-only setting. Share links are presigned URLs for the HTTPS domain
+  (10 minutes to 7 days). Behind your own nginx, raise `client_max_body_size` for big uploads.
 - **Learn it in the panel.** *Help → Remote storage and retention* has step-by-step articles for
   installing, buckets and keys, the domain, and connecting projects (AWS CLI, boto3).
 - **Pinned.** The image is pinned by version and digest in `backend/src/mbp/agent/s3.py`; changing

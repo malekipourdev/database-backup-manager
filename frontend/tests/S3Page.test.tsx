@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { S3Space } from "../src/api/s3";
 import { S3Page } from "../src/pages/S3Page";
@@ -409,5 +409,261 @@ describe("S3 domain", () => {
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(true),
     );
+  });
+});
+
+describe("S3 files", () => {
+  const BUCKET = {
+    id: "b1",
+    name: "media",
+    created: null,
+    objects: 0,
+    bytes: 0,
+    max_size: null,
+    max_objects: null,
+    keys: [],
+  };
+  const listing = (prefix: string) =>
+    prefix === ""
+      ? {
+          prefix,
+          folders: [{ prefix: "photos/", name: "photos" }],
+          files: [
+            { key: "readme.txt", name: "readme.txt", size: 2048, modified: "2026-12-22T10:00:00Z" },
+          ],
+          next_token: null,
+        }
+      : {
+          prefix,
+          folders: [],
+          files: [
+            { key: "photos/a.png", name: "a.png", size: 10, modified: "2026-12-22T10:00:00Z" },
+          ],
+          next_token: null,
+        };
+
+  function files(
+    current: S3Space,
+    extra?: (
+      path: string,
+      init: RequestInit,
+      query: URLSearchParams,
+    ) => { status: number; body?: unknown } | null,
+  ) {
+    return serve((url, init) => {
+      const [path, qs] = url.split("?");
+      const query = new URLSearchParams(qs);
+      const custom = extra?.(path, init, query);
+      if (custom) return custom;
+      if (path === "/api/s3/buckets") return { status: 200, body: { buckets: [BUCKET] } };
+      if (path === "/api/s3/buckets/media/objects" && (init.method ?? "GET") === "GET") {
+        return { status: 200, body: listing(query.get("prefix") ?? "") };
+      }
+      return { status: 200, body: current };
+    });
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function open() {
+    page();
+    await userEvent.click(await screen.findByRole("tab", { name: "Files" }));
+  }
+
+  it("shows the folders and files of the bucket and walks into a folder", async () => {
+    files(RUNNING);
+    await open();
+    expect(await screen.findByText("readme.txt")).toBeInTheDocument();
+    expect(screen.getByText("2 KB")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /photos/ }));
+    expect(await screen.findByText("a.png")).toBeInTheDocument();
+    expect(screen.queryByText("readme.txt")).not.toBeInTheDocument();
+    // The way back: the bucket in the breadcrumb.
+    await userEvent.click(screen.getByRole("button", { name: "media" }));
+    expect(await screen.findByText("readme.txt")).toBeInTheDocument();
+  });
+
+  it("downloads through a link to the panel", async () => {
+    files(RUNNING);
+    await open();
+    const link = await screen.findAllByRole("link", { name: "Download" });
+    expect(link[0]).toHaveAttribute(
+      "href",
+      "/api/s3/buckets/media/download?key=readme.txt&server=1",
+    );
+  });
+
+  it("creates a folder inside the current one", async () => {
+    const fetchMock = files(RUNNING, (path, init) =>
+      path === "/api/s3/buckets/media/folders" && init.method === "POST"
+        ? { status: 201, body: { prefix: "photos/new/", name: "new" } }
+        : null,
+    );
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: /photos/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "New folder" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Folder name"), "new");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ prefix: "photos/", name: "new" });
+    });
+  });
+
+  it("deletes a file only after confirming, and a folder with everything in it", async () => {
+    const fetchMock = files(RUNNING, (path, init) => {
+      if (init.method === "DELETE" && path.endsWith("/objects")) return { status: 204 };
+      if (init.method === "DELETE" && path.endsWith("/folders"))
+        return { status: 200, body: { deleted: 3 } };
+      return null;
+    });
+    await open();
+    const row = (await screen.findByText("readme.txt")).closest("tr")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/readme.txt will be deleted for good/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE");
+      expect(String(call?.[0])).toBe("/api/s3/buckets/media/objects?key=readme.txt&server=1");
+    });
+    const folderRow = (await screen.findByRole("button", { name: /photos/ })).closest("tr")!;
+    await userEvent.click(within(folderRow).getByRole("button", { name: "Delete" }));
+    await userEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url]) => String(url) === "/api/s3/buckets/media/folders?prefix=photos%2F&server=1",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("uploads chosen files into the current folder with progress", async () => {
+    const sent: { method: string; url: string; headers: Record<string, string>; body: unknown }[] =
+      [];
+    class FakeXhr {
+      upload: { onprogress: ((e: { loaded: number }) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      status = 201;
+      responseText = "{}";
+      private call = {
+        method: "",
+        url: "",
+        headers: {} as Record<string, string>,
+        body: null as unknown,
+      };
+      open(method: string, url: string) {
+        this.call.method = method;
+        this.call.url = url;
+      }
+      setRequestHeader(name: string, value: string) {
+        this.call.headers[name] = value;
+      }
+      send(body: unknown) {
+        this.call.body = body;
+        sent.push(this.call);
+        this.upload.onprogress?.({ loaded: 3 });
+        queueMicrotask(() => this.onload?.());
+      }
+      abort() {}
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    files(RUNNING);
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: /photos/ }));
+    const file = new File(["abc"], "new file.txt", { type: "text/plain" });
+    await userEvent.upload(screen.getByTestId("s3-file-input"), file);
+    expect(await screen.findByText("Done")).toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe("PUT");
+    expect(sent[0].url).toBe("/api/s3/buckets/media/upload?key=photos%2Fnew+file.txt&server=1");
+    expect(sent[0].headers["X-Requested-With"]).toBe("mbp");
+    expect(sent[0].body).toBe(file);
+  });
+
+  it("shows a failed upload with the reason", async () => {
+    class FailingXhr {
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      status = 409;
+      responseText = JSON.stringify({ code: "s3_quota_exceeded" });
+      open() {}
+      setRequestHeader() {}
+      send() {
+        queueMicrotask(() => this.onload?.());
+      }
+      abort() {}
+    }
+    vi.stubGlobal("XMLHttpRequest", FailingXhr);
+    files(RUNNING);
+    await open();
+    await screen.findByText("readme.txt");
+    await userEvent.upload(screen.getByTestId("s3-file-input"), new File(["x"], "big.bin"));
+    expect(await screen.findByText(/size or object limit is reached/)).toBeInTheDocument();
+  });
+
+  it("offers share links only when the space has an HTTPS domain", async () => {
+    files(RUNNING);
+    await open();
+    await screen.findByText("readme.txt");
+    expect(screen.queryByRole("button", { name: "Share link" })).not.toBeInTheDocument();
+    expect(screen.getByText(/need the space's HTTPS domain/)).toBeInTheDocument();
+  });
+
+  it("makes a share link for a chosen time", async () => {
+    const secure = {
+      ...RUNNING,
+      domain: "s3.example.com",
+      domain_https: true,
+      web_kind: "nginx" as const,
+    };
+    const fetchMock = files(secure, (path, init) =>
+      path === "/api/s3/buckets/media/share" && init.method === "POST"
+        ? {
+            status: 200,
+            body: {
+              url: "https://s3.example.com/media/readme.txt?X-Amz-Signature=1",
+              expires_in: 3600,
+            },
+          }
+        : null,
+    );
+    await open();
+    const row = (await screen.findByText("readme.txt")).closest("tr")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Share link" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make the link" }));
+    expect(
+      await within(dialog).findByDisplayValue(/https:\/\/s3\.example\.com\/media\/readme\.txt/),
+    ).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ key: "readme.txt", expires_in: 3600 });
+  });
+
+  it("blocks changes while the server is read-only but still lists files", async () => {
+    files({ ...RUNNING, read_only: true });
+    await open();
+    await screen.findByText("readme.txt");
+    expect(screen.getByRole("button", { name: "Upload files" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "New folder" })).toBeDisabled();
+    const row = screen.getByText("readme.txt").closest("tr")!;
+    expect(within(row).getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+
+  it("asks for a bucket first when there is none", async () => {
+    serve((url) => ({
+      status: 200,
+      body: url.startsWith("/api/s3/buckets") ? { buckets: [] } : RUNNING,
+    }));
+    await open();
+    expect(await screen.findByText(/Create a bucket first/)).toBeInTheDocument();
   });
 });

@@ -31,6 +31,7 @@ import {
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { S3Buckets } from "../components/S3Buckets";
 import { S3Domain } from "../components/S3Domain";
+import { S3Files } from "../components/S3Files";
 import { S3Keys } from "../components/S3Keys";
 import { Cloud, Play, Stop } from "../components/Icons";
 import { PageHeader } from "../components/PageHeader";
@@ -328,6 +329,7 @@ export function S3Page() {
         <Tabs.List mb="md">
           <Tabs.Tab value="space">{t("s3.tabs.space")}</Tabs.Tab>
           <Tabs.Tab value="buckets">{t("s3.tabs.buckets")}</Tabs.Tab>
+          <Tabs.Tab value="files">{t("s3.tabs.files")}</Tabs.Tab>
           <Tabs.Tab value="keys">{t("s3.tabs.keys")}</Tabs.Tab>
           <Tabs.Tab value="domain">{t("s3.tabs.domain")}</Tabs.Tab>
         </Tabs.List>
@@ -335,6 +337,13 @@ export function S3Page() {
         <Tabs.Panel value="buckets">
           {data && usable ? (
             <S3Buckets key={server ?? 0} server={server} locked={data.read_only} />
+          ) : (
+            <Alert color="gray">{t("s3.needsRunning")}</Alert>
+          )}
+        </Tabs.Panel>
+        <Tabs.Panel value="files">
+          {data && usable ? (
+            <S3Files key={server ?? 0} server={server} space={data} locked={data.read_only} />
           ) : (
             <Alert color="gray">{t("s3.needsRunning")}</Alert>
           )}

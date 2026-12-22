@@ -24,6 +24,9 @@ class FakeS3Agent:
         self.bucket_data: dict[str, dict] = {}
         self.key_data: dict[str, dict] = {}
         self.objects: set[str] = set()
+        self.files: dict[str, dict[str, bytes]] = {}
+        self.object_calls: list[tuple[str, dict]] = []
+        self.objects_capable = True
         self.loopback = True
         self.sites: list[dict] = []
         self.certs: dict[str, dict] = {}
@@ -33,7 +36,11 @@ class FakeS3Agent:
     def capabilities(self) -> dict:
         if self.down:
             raise ApiError(503, self.down)
-        return {"s3": self.capable, "s3_buckets": self.capable and self.buckets_capable}
+        return {
+            "s3": self.capable,
+            "s3_buckets": self.capable and self.buckets_capable,
+            "s3_objects": self.capable and self.objects_capable,
+        }
 
     def _status(self) -> dict:
         if self.container is None:
@@ -88,7 +95,7 @@ class FakeS3Agent:
             )
             return self._bucket(name)
         if path == "buckets/delete":
-            if name in self.objects:
+            if name in self.objects or self.files.get(name):
                 raise ApiError(409, "s3_conflict", "bucket not empty")
             del self.bucket_data[name]
             return {}
@@ -110,6 +117,81 @@ class FakeS3Agent:
                 grants.pop(payload["key_id"], None)
             return self._bucket(payload["bucket"])
         raise AssertionError(path)
+
+    # --- the files: the fake S3 only serves keys that were granted to the bucket ---
+
+    def _allowed(self, payload: dict) -> dict[str, bytes]:
+        bucket = payload["bucket"]
+        grants = self.bucket_data.get(bucket, {}).get("grants", {})
+        flags = grants.get(payload["key_id"])
+        if flags is None or not (flags[0] and flags[1]):
+            raise ApiError(403, "s3_object_denied")
+        return self.files.setdefault(bucket, {})
+
+    def s3_objects(self, path: str, payload: dict) -> dict:
+        self.object_calls.append((path, payload))
+        files = self._allowed(payload)
+        if path == "list":
+            prefix = payload["prefix"]
+            folders, found = set(), []
+            for key in sorted(files):
+                if not key.startswith(prefix) or key == prefix:
+                    continue
+                rest = key[len(prefix) :]
+                if "/" in rest:
+                    folders.add(prefix + rest.split("/")[0] + "/")
+                else:
+                    found.append(
+                        {
+                            "key": key,
+                            "size": len(files[key]),
+                            "modified": "2026-12-22T10:00:00+00:00",
+                        }
+                    )
+            return {"folders": sorted(folders), "files": found, "next_token": None}
+        if path == "folder":
+            files[payload["key"]] = b""
+            return {}
+        if path == "head":
+            if payload["key"] not in files:
+                raise ApiError(404, "s3_object_not_found")
+            return {"size": len(files[payload["key"]]), "type": "text/plain"}
+        if path == "delete":
+            files.pop(payload["key"], None)
+            return {}
+        if path == "delete-prefix":
+            gone = [k for k in files if k.startswith(payload["prefix"])]
+            for key in gone:
+                del files[key]
+            return {"deleted": len(gone)}
+        if path == "share":
+            return {"url": f"{payload['endpoint']}/{payload['bucket']}/{payload['key']}?sig=x"}
+        raise AssertionError(path)
+
+    def s3_download(self, payload: dict):
+        self.object_calls.append(("download", payload))
+        files = self._allowed(payload)
+        if payload["key"] not in files:
+            raise ApiError(404, "s3_object_not_found")
+        data = files[payload["key"]]
+
+        class Response:
+            def iter_raw(self, size):
+                yield data
+
+            def close(self):
+                pass
+
+        return {"size": len(data), "type": "text/html"}, Response()
+
+    def s3_upload(self, headers: dict, chunks) -> dict:
+        bucket, key = headers["X-S3-Bucket"], headers["X-S3-Key"]
+        from urllib.parse import unquote
+
+        files = self._allowed({"bucket": bucket, "key_id": headers["X-S3-Key-Id"]})
+        data = b"".join(chunks)
+        files[unquote(key)] = data
+        return {"size": len(data)}
 
     def _bucket(self, name: str) -> dict:
         data = self.bucket_data[name]
@@ -680,3 +762,166 @@ def test_domain_routes_need_a_session(client):
         ("DELETE", "/api/s3/domain"),
     ):
         assert client.request(method, path, json={}).status_code == 401
+
+
+# --- the files in a bucket ---
+
+
+def space_with_bucket(client, fake, name="media"):
+    installed(client, fake)
+    assert client.post("/api/s3/buckets", json={"name": name}).status_code == 201
+    return name
+
+
+def test_files_the_panels_own_key_is_made_once_granted_and_never_listed(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    page = auth_client.get(f"/api/s3/buckets/{bucket}/objects")
+    assert page.status_code == 200, page.text
+    assert page.json() == {"prefix": "", "folders": [], "files": [], "next_token": None}
+    # The first call was refused, the key was granted read and write, and the call repeated.
+    paths = [path for path, _ in fake.object_calls]
+    assert paths == ["list", "list"]
+    assert fake.calls.count("keys/create") == 1
+    auth_client.get(f"/api/s3/buckets/{bucket}/objects")
+    assert fake.calls.count("keys/create") == 1
+    # It is not one of the admin's keys: not in the key list, not on the bucket, not editable.
+    assert auth_client.get("/api/s3/keys").json()["keys"] == []
+    listed = auth_client.get("/api/s3/buckets").json()["buckets"][0]
+    assert listed["keys"] == []
+    internal = next(iter(fake.key_data))
+    assert auth_client.delete(f"/api/s3/keys/{internal}").json()["code"] == "s3_internal_key"
+    grant = {"bucket": bucket, "key_id": internal, "read": False, "write": False, "owner": False}
+    assert auth_client.put("/api/s3/grants", json=grant).json()["code"] == "s3_internal_key"
+
+
+def test_files_the_secret_of_the_panels_key_is_stored_encrypted(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    auth_client.get(f"/api/s3/buckets/{bucket}/objects")
+    with get_sessionmaker()() as db:
+        row = db.query(S3Space).one()
+        assert row.panel_key_id and row.panel_key_secret_encrypted
+        assert "S" * 64 not in row.panel_key_secret_encrypted
+
+
+def test_files_folders_uploads_listing_and_download(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    made = auth_client.post(f"{base}/folders", json={"prefix": "", "name": "photos"})
+    assert (made.status_code, made.json()) == (201, {"prefix": "photos/", "name": "photos"})
+    sub = auth_client.post(f"{base}/folders", json={"prefix": "photos/", "name": "2026"})
+    assert sub.json()["prefix"] == "photos/2026/"
+    up = auth_client.put(f"{base}/upload?key=photos/a%20b.txt", content=b"hello" * 1000)
+    assert (up.status_code, up.json()) == (201, {"size": 5000})
+    auth_client.put(f"{base}/upload?key=readme.txt", content=b"top")
+
+    top = auth_client.get(f"{base}/objects").json()
+    assert [f["name"] for f in top["folders"]] == ["photos"]
+    assert [(f["name"], f["size"]) for f in top["files"]] == [("readme.txt", 3)]
+    inner = auth_client.get(f"{base}/objects?prefix=photos/").json()
+    assert [f["name"] for f in inner["folders"]] == ["2026"]
+    assert [(f["key"], f["name"]) for f in inner["files"]] == [("photos/a b.txt", "a b.txt")]
+
+    got = auth_client.get(f"{base}/download?key=photos/a%20b.txt")
+    assert got.content == b"hello" * 1000
+    # Never served as a page: whatever the stored type, it is a sandboxed attachment.
+    assert got.headers["content-disposition"].startswith("attachment;")
+    assert got.headers["x-content-type-options"] == "nosniff"
+    assert got.headers["content-security-policy"] == "sandbox"
+    assert got.headers["content-type"].startswith("application/octet-stream")
+    assert got.headers["x-object-type"] == "text/html"
+
+
+def test_files_delete_one_or_a_whole_folder(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    for key in ("d/1.txt", "d/sub/2.txt", "keep.txt"):
+        auth_client.put(f"{base}/upload?key={key}", content=b"x")
+    assert auth_client.delete(f"{base}/objects?key=keep.txt").status_code == 204
+    gone = auth_client.delete(f"{base}/folders?prefix=d/")
+    assert (gone.status_code, gone.json()) == (200, {"deleted": 2})
+    assert auth_client.get(f"{base}/objects").json()["files"] == []
+    # A folder prefix ends with a slash; a bare name is refused.
+    refused = auth_client.delete(f"{base}/folders?prefix=d")
+    assert (refused.status_code, refused.json()["code"]) == (422, "invalid_object_key")
+
+
+def test_files_bad_names_are_refused_before_anything_is_sent(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    for name in ("a/b", "..", " ", "x\x00y"):
+        bad = auth_client.post(f"{base}/folders", json={"prefix": "", "name": name})
+        assert (bad.status_code, bad.json()["code"]) == (422, "invalid_folder_name"), name
+    assert auth_client.put(f"{base}/upload?key=/abs", content=b"x").json()["code"] == (
+        "invalid_object_key"
+    )
+    assert auth_client.get(f"{base}/objects?prefix=photos").status_code == 422
+    assert fake.object_calls == []
+
+
+def test_files_changes_are_audited_and_follow_the_read_only_rule(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    auth_client.post(f"{base}/folders", json={"prefix": "", "name": "f"})
+    auth_client.put(f"{base}/upload?key=f/x.txt", content=b"1")
+    auth_client.get(f"{base}/download?key=f/x.txt")
+    auth_client.delete(f"{base}/objects?key=f/x.txt")
+    assert [a for a in audit() if a[0].startswith(("folder", "object"))] == [
+        ("folder_create", "ok"),
+        ("object_upload", "ok"),
+        ("object_get", "ok"),
+        ("object_delete", "ok"),
+    ]
+    with get_sessionmaker()() as db:
+        db.add(ContainerSettings(id=1, read_only=True, hidden=[], locked=[], monitored=[]))
+        db.commit()
+    assert auth_client.put(f"{base}/upload?key=y", content=b"1").json()["code"] == (
+        "containers_read_only"
+    )
+    assert auth_client.delete(f"{base}/objects?key=f/").json()["code"] == "containers_read_only"
+    # Looking is still allowed.
+    assert auth_client.get(f"{base}/objects").status_code == 200
+
+
+def test_files_a_missing_file_and_an_outdated_agent(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    missing = auth_client.get(f"{base}/download?key=nope.txt")
+    assert (missing.status_code, missing.json()["code"]) == (404, "s3_object_not_found")
+    fake.objects_capable = False
+    old = auth_client.get(f"{base}/objects")
+    assert (old.status_code, old.json()["code"]) == (409, "agent_outdated")
+
+
+def test_files_an_unknown_bucket_is_not_found(auth_client, fake):
+    installed(auth_client, fake)
+    response = auth_client.get("/api/s3/buckets/ghost/objects")
+    assert (response.status_code, response.json()["code"]) == (404, "s3_not_found")
+
+
+def test_files_share_links_need_the_https_domain(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    auth_client.put(f"{base}/upload?key=a.txt", content=b"1")
+    none = auth_client.post(f"{base}/share", json={"key": "a.txt", "expires_in": 3600})
+    assert (none.status_code, none.json()["code"]) == (409, "s3_no_public_endpoint")
+    auth_client.put("/api/s3/domain", json={"domain": DOMAIN, "kind": "nginx"})
+    fake.certs = {"x": certificate()}
+    link = auth_client.post(f"{base}/share", json={"key": "a.txt", "expires_in": 600})
+    assert link.status_code == 200, link.text
+    assert link.json()["url"].startswith(f"https://{DOMAIN}/{bucket}/a.txt?")
+    assert link.json()["expires_in"] == 600
+    assert ("object_share", "ok") in audit()
+    too_long = auth_client.post(f"{base}/share", json={"key": "a.txt", "expires_in": 10**9})
+    assert too_long.status_code == 422
+
+
+def test_files_routes_need_a_session(client):
+    for method, path in (
+        ("GET", "/api/s3/buckets/x/objects"),
+        ("POST", "/api/s3/buckets/x/folders"),
+        ("DELETE", "/api/s3/buckets/x/objects?key=a"),
+        ("GET", "/api/s3/buckets/x/download?key=a"),
+        ("PUT", "/api/s3/buckets/x/upload?key=a"),
+        ("POST", "/api/s3/buckets/x/share"),
+    ):
+        assert client.request(method, path).status_code == 401, path

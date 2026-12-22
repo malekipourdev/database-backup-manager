@@ -101,6 +101,8 @@ class S3Manager:
         # Where the agent reaches the container's admin API (never published to the network).
         host = "127.0.0.1" if remote else CONTAINER
         self.admin_url = f"http://{host}:{ADMIN_PORT}"
+        # ... and its S3 API, for the files of the space.
+        self.data_url = f"http://{host}:{S3_PORT}"
         self.http = http or httpx.Client(timeout=5.0)
 
     # --- reading ---

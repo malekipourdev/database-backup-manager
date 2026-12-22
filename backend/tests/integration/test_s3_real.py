@@ -265,3 +265,89 @@ def test_the_panels_remote_storage_can_use_the_space_as_its_backup_destination(s
     assert storage.size(remote_key) == dump.stat().st_size
     assert b"".join(storage.open_stream(remote_key)) == dump.read_bytes()
     storage.delete(remote_key)
+
+
+def test_the_panels_file_operations_against_a_real_space(space):
+    """Folders, small and multipart uploads, listing, download, share links, deletion, quota."""
+    import asyncio
+    import hashlib
+
+    import httpx
+
+    from mbp.agent.docker import DockerError
+    from mbp.agent.s3_objects import S3Objects
+
+    token = secrets.token_urlsafe(32)
+    space.install(token, secrets.token_hex(32))
+    space.create_bucket(token, "files", None, None)
+    key = space.create_key(token, "panel")
+    space.set_grant(token, "files", key["id"], True, True, False)
+    files = S3Objects(space.data_url)
+    creds = (key["id"], key["secret_key"], "files")
+
+    async def chunked(data: bytes, size: int):
+        for start in range(0, len(data), size):
+            yield data[start : start + size]
+
+    # A key without rights is refused with the panel's own code.
+    other = space.create_key(token, "other")
+    with pytest.raises(DockerError) as denied:
+        files.list(other["id"], other["secret_key"], "files", "", None, 10)
+    assert denied.value.code == "s3_object_denied"
+
+    files.make_folder(*creds, "photos/")
+    files.make_folder(*creds, "photos/2026/")
+    assert asyncio.run(files.upload(*creds, "photos/small.txt", chunked(b"tiny", 2))) == 4
+    # Bigger than a part: goes up as a multipart upload, in odd-sized chunks.
+    big = secrets.token_bytes(21 * 1024 * 1024 + 123)
+    assert asyncio.run(files.upload(*creds, "photos/2026/big.bin", chunked(big, 1_000_003))) == len(
+        big
+    )
+    assert asyncio.run(files.upload(*creds, "top level.txt", chunked(b"", 10))) == 0
+
+    top = files.list(*creds, "", None, 100)
+    assert top["folders"] == ["photos/"]
+    assert [f["key"] for f in top["files"]] == ["top level.txt"]
+    inner = files.list(*creds, "photos/", None, 100)
+    assert inner["folders"] == ["photos/2026/"]
+    assert [(f["key"], f["size"]) for f in inner["files"]] == [("photos/small.txt", 4)]
+    # The folder's own marker is not listed as a file.
+    assert files.list(*creds, "photos/2026/", None, 100)["files"][0]["key"] == "photos/2026/big.bin"
+
+    paged = files.list(*creds, "", None, 1)
+    assert (len(paged["folders"]) + len(paged["files"])) >= 1
+
+    info = files.head(*creds, "photos/2026/big.bin")
+    assert info["size"] == len(big)
+    meta, chunks = files.open_download(*creds, "photos/2026/big.bin")
+    body = b"".join(chunks)
+    assert meta["size"] == len(big)
+    assert hashlib.sha256(body).digest() == hashlib.sha256(big).digest()
+
+    # A share link works without any key, until it is deleted.
+    link = files.presign(*creds[:2], space.data_url, "files", "photos/small.txt", 120)
+    assert httpx.get(link).content == b"tiny"
+
+    with pytest.raises(DockerError) as gone:
+        files.head(*creds, "missing.txt")
+    assert gone.value.code == "s3_object_not_found"
+
+    assert files.delete_prefix(*creds, "photos/") == 4  # two markers and two files
+    assert files.list(*creds, "photos/", None, 100) == {
+        "folders": [],
+        "files": [],
+        "next_token": None,
+    }
+    assert httpx.get(link).status_code in (403, 404)
+    files.delete(*creds, "top level.txt")
+    assert files.list(*creds, "", None, 100)["files"] == []
+
+    # A full bucket refuses more, and a failed multipart upload leaves nothing behind.
+    space.set_quota(token, "files", 1024 * 1024, None)
+    with pytest.raises(DockerError):
+        asyncio.run(
+            files.upload(
+                *creds, "toolarge.bin", chunked(secrets.token_bytes(12 * 1024 * 1024), 1_000_000)
+            )
+        )
+    assert files.list(*creds, "", None, 100)["files"] == []

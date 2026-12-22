@@ -1,8 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { type LogLine } from "./containers";
 import type { WebJob, WebServerKind } from "./webservers";
-import { apiFetch } from "./client";
+import { ApiError, apiFetch } from "./client";
 
 export type S3State =
   "none" | "installing" | "running" | "stopped" | "unhealthy" | "failed" | "removed";
@@ -105,6 +105,8 @@ export const s3Keys = {
   logs: (server: ServerRef) => ["s3", server, "logs"] as const,
   buckets: (server: ServerRef) => ["s3", server, "buckets"] as const,
   keys: (server: ServerRef) => ["s3", server, "keys"] as const,
+  objects: (server: ServerRef, bucket: string, prefix: string) =>
+    ["s3", server, "objects", bucket, prefix] as const,
 };
 
 function withServer(path: string, server: ServerRef): string {
@@ -252,4 +254,146 @@ export function useIssueCertificate(server: ServerRef) {
       body: { email },
     }),
   );
+}
+
+export interface S3Folder {
+  prefix: string;
+  name: string;
+}
+
+export interface S3File {
+  key: string;
+  name: string;
+  size: number;
+  modified: string;
+}
+
+export interface S3Listing {
+  prefix: string;
+  folders: S3Folder[];
+  files: S3File[];
+  next_token: string | null;
+}
+
+const bucketPath = (bucket: string) => `/s3/buckets/${encodeURIComponent(bucket)}`;
+
+function withQuery(path: string, server: ServerRef, query: Record<string, string>): string {
+  const params = new URLSearchParams(query);
+  if (server !== null) params.set("server", String(server));
+  return `${path}?${params.toString()}`;
+}
+
+/** One folder of a bucket, page by page (`fetchNextPage` loads the next one). */
+export function useS3Objects(server: ServerRef, bucket: string | null, prefix: string) {
+  return useInfiniteQuery({
+    queryKey: s3Keys.objects(server, bucket ?? "", prefix),
+    queryFn: ({ pageParam }) => {
+      const query: Record<string, string> = { prefix, limit: "100" };
+      if (pageParam) query.token = pageParam;
+      return apiFetch<S3Listing>(withQuery(`${bucketPath(bucket ?? "")}/objects`, server, query));
+    },
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_token ?? undefined,
+    enabled: bucket !== null,
+  });
+}
+
+export function useMakeFolder(server: ServerRef) {
+  return useStorageChange(
+    ({ bucket, prefix, name }: { bucket: string; prefix: string; name: string }) =>
+      apiFetch<S3Folder>(withServer(`${bucketPath(bucket)}/folders`, server), {
+        method: "POST",
+        body: { prefix, name },
+      }),
+  );
+}
+
+export function useDeleteObject(server: ServerRef) {
+  return useStorageChange(({ bucket, key }: { bucket: string; key: string }) =>
+    apiFetch<void>(withQuery(`${bucketPath(bucket)}/objects`, server, { key }), {
+      method: "DELETE",
+    }),
+  );
+}
+
+export function useDeleteFolder(server: ServerRef) {
+  return useStorageChange(({ bucket, prefix }: { bucket: string; prefix: string }) =>
+    apiFetch<{ deleted: number }>(withQuery(`${bucketPath(bucket)}/folders`, server, { prefix }), {
+      method: "DELETE",
+    }),
+  );
+}
+
+export function useShareObject(server: ServerRef) {
+  return useStorageChange(
+    ({ bucket, key, expires_in }: { bucket: string; key: string; expires_in: number }) =>
+      apiFetch<{ url: string; expires_in: number }>(
+        withServer(`${bucketPath(bucket)}/share`, server),
+        { method: "POST", body: { key, expires_in } },
+      ),
+  );
+}
+
+/** The address a browser downloads a file from (the session cookie authorises it). */
+export function downloadUrl(server: ServerRef, bucket: string, key: string): string {
+  return `/api${withQuery(`${bucketPath(bucket)}/download`, server, { key })}`;
+}
+
+/** A file's bytes in memory, for a preview; the caller keeps files small. */
+export async function fetchObject(
+  server: ServerRef,
+  bucket: string,
+  key: string,
+): Promise<ArrayBuffer> {
+  let response: Response;
+  try {
+    response = await fetch(downloadUrl(server, bucket, key), { credentials: "same-origin" });
+  } catch {
+    throw new ApiError(0, "network_error");
+  }
+  if (!response.ok) {
+    let code = "internal_error";
+    try {
+      code = ((await response.json()) as { code?: string }).code ?? code;
+    } catch {
+      // Not JSON.
+    }
+    throw new ApiError(response.status, code);
+  }
+  return response.arrayBuffer();
+}
+
+/** Uploads one file, reporting progress; rejects with an ApiError. `abort()` cancels it. */
+export function uploadObject(
+  server: ServerRef,
+  bucket: string,
+  key: string,
+  file: File,
+  onProgress: (loaded: number) => void,
+): { promise: Promise<void>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise<void>((resolve, reject) => {
+    xhr.open("PUT", `/api${withQuery(`${bucketPath(bucket)}/upload`, server, { key })}`);
+    xhr.setRequestHeader("X-Requested-With", "mbp");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (event) => onProgress(event.loaded);
+    xhr.onerror = () => reject(new ApiError(0, "network_error"));
+    xhr.onabort = () => reject(new ApiError(0, "upload_cancelled"));
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+        return;
+      }
+      let code = "internal_error";
+      try {
+        code = (JSON.parse(xhr.responseText) as { code?: string }).code ?? code;
+      } catch {
+        // Not JSON (for example a proxy's page when the file is too big).
+        if (xhr.status === 413) code = "upload_too_large";
+      }
+      reject(new ApiError(xhr.status, code));
+    };
+    xhr.send(file);
+  });
+  return { promise, abort: () => xhr.abort() };
 }
