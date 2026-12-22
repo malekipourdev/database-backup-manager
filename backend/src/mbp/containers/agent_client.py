@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 PASSED_ON = {403, 404, 503, 504}
 # Web server requests also pass on the agent's answers to invalid input and conflicts.
 WEB_PASSED_ON = PASSED_ON | {400, 409, 413}
+# The S3 space also passes on invalid input and conflicts (already installed, still running).
+S3_PASSED_ON = PASSED_ON | {400, 409, 422}
+S3_INSTALL_TIMEOUT = 190.0
 # 401 codes an agent explains itself; any other 401 means the token is wrong.
 UNAUTHORIZED_CODES = {"agent_clock_skew"}
 # A dump may pause while the server works on a big table.
@@ -162,6 +165,31 @@ class AgentClient:
             if exc.status == 404 and exc.code == "agent_error":
                 raise ApiError(409, "agent_outdated") from exc
             raise
+
+    # --- the managed S3 space (mbp.agent.s3) ---
+
+    def s3_status(self) -> dict:
+        return self._call("GET", "/v1/s3", S3_PASSED_ON)
+
+    def s3_logs(self, tail: int) -> dict:
+        return self._call("GET", "/v1/s3/logs", S3_PASSED_ON, params={"tail": tail})
+
+    def s3_install(self, admin_token: str, rpc_secret: str) -> dict:
+        # Pulling the image can take a while on a slow server.
+        return self._call(
+            "POST",
+            "/v1/s3/install",
+            S3_PASSED_ON,
+            json={"admin_token": admin_token, "rpc_secret": rpc_secret},
+            timeout=S3_INSTALL_TIMEOUT,
+        )
+
+    def s3_admin(self, path: str, payload: dict) -> dict:
+        """Buckets, keys and grants of the space; the payload carries the admin token."""
+        return self._call("POST", f"/v1/s3/admin/{path}", S3_PASSED_ON, json=payload)
+
+    def s3_action(self, action: str) -> dict:
+        return self._call("POST", f"/v1/s3/{action}", S3_PASSED_ON, timeout=S3_INSTALL_TIMEOUT)
 
     def send_images(
         self, job_id: str, target: "AgentClient", project: str, progress=None

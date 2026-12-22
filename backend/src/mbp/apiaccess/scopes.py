@@ -17,6 +17,7 @@ AREAS: tuple[str, ...] = (
     "containers",
     "projects",
     "webservers",
+    "s3",
     "notifications",
     "bots",
     "webhooks",

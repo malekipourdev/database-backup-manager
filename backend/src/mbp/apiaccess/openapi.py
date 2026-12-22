@@ -32,6 +32,8 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "deployments, state; project folders.",
     "webservers": "nginx and Apache: sites, configuration files with backups, test, reload, "
     "maintenance mode, certificates (Let's Encrypt), logs, health checks.",
+    "s3": "The managed S3 space of a server: install, status, logs, start, stop, remove, "
+    "delete its data.",
     "notifications": "Alert rules, thresholds, the notification webhook channel and the log of "
     "alerts.",
     "bots": "Bale and Telegram bots and their admins.",

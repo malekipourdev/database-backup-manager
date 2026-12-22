@@ -27,6 +27,7 @@ import { ProjectFormPage } from "./pages/ProjectFormPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { OverviewPage } from "./pages/OverviewPage";
+import { S3Page } from "./pages/S3Page";
 import { WebServersPage } from "./pages/WebServersPage";
 import { ApiAccessPage } from "./pages/ApiAccessPage";
 import { notifications } from "@mantine/notifications";
@@ -99,6 +100,7 @@ export function AppRoutes() {
           <Route path="/servers" element={<ServersPage />} />
           <Route path="/containers" element={<ContainersPage />} />
           <Route path="/webservers" element={<WebServersPage />} />
+          <Route path="/s3" element={<S3Page />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/new" element={<ProjectFormPage />} />
           <Route path="/projects/:id" element={<ProjectDetailPage />} />

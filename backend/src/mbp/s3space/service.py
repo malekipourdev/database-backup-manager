@@ -1,0 +1,454 @@
+"""The managed S3 space of a server: rules on top of its agent, and the audit log.
+
+The panel keeps what the agent cannot: the admin token (encrypted, regenerated at each
+installation, never returned) and the last known state. What the agent reports is what the
+page shows; the stored state is corrected to match it.
+"""
+
+import logging
+import re
+import secrets
+from datetime import UTC, datetime
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from mbp.api.errors import ApiError
+from mbp.containers.agent_client import AgentClient
+from mbp.db import utcnow
+from mbp.logging import register_secret
+from mbp.models import S3Action, S3Space, Server
+from mbp.repositories.container_repository import ContainerRepository
+from mbp.repositories.s3_repository import S3Repository
+from mbp.security import crypto
+from mbp.webservers.service import WebServerService
+
+logger = logging.getLogger(__name__)
+
+ACTIONS = ("start", "stop", "remove")
+# Where a project on the same server reaches the space (see mbp.agent.s3): on the panel's
+# own server by name, on the panel's compose network; elsewhere on the loopback interface.
+ENDPOINT_LOCAL = "http://mbp-s3:3900"
+ENDPOINT_REMOTE = "http://127.0.0.1:3900"
+REGION = "garage"
+DOMAIN_RE = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
+# States in which a new installation is allowed.
+REINSTALLABLE = ("removed", "failed")
+
+
+class S3Service:
+    def __init__(self, db: Session, agent: AgentClient, server: Server) -> None:
+        self.db = db
+        self.agent = agent
+        self.server = server
+        self.repo = S3Repository(db)
+
+    # --- reading ---
+
+    def _capable(self, buckets: bool = False) -> None:
+        """Raises a clear error when this server's agent cannot manage S3 (and its buckets)."""
+        try:
+            caps = self.agent.capabilities()
+        except ApiError as exc:
+            if exc.code == "agent_unreachable" and self.server.is_local:
+                raise ApiError(503, "s3_local_agent_off") from exc
+            raise
+        if not caps.get("s3") or (buckets and not caps.get("s3_buckets")):
+            raise ApiError(409, "agent_outdated")
+
+    def view(self) -> dict:
+        """The space as the page shows it. An unreachable agent gives the last known state."""
+        row = self.repo.get(self.server.id)
+        try:
+            self._capable()
+            live = self.agent.s3_status()
+        except ApiError as exc:
+            return self._out(row, None, exc.code)
+        row = self._reconcile(row, live)
+        return self._out(row, live, None, self._https(row))
+
+    def _reconcile(self, row: S3Space | None, live: dict) -> S3Space | None:
+        """Correct the stored state to what the agent reports."""
+        now = utcnow()
+        if live.get("installed"):
+            if row is None:
+                # Installed on the server but unknown here (the panel's database was restored).
+                row = S3Space(server_id=self.server.id, state=live["state"], created_at=now)
+                self.repo.add(row)
+            row.state = live["state"]
+            row.version = live.get("version")
+            row.last_error = None
+        elif row is not None and row.state != "failed":
+            if live.get("data_exists") or row.domain:
+                row.state = "removed"
+            else:
+                self.repo.delete(row)
+                row = None
+        if row is not None:
+            row.last_seen_at = now
+        self.db.commit()
+        return row
+
+    def _https(self, row: S3Space | None) -> bool | None:
+        """Whether the domain has a valid certificate on the server; None without a domain."""
+        if row is None or not row.domain:
+            return None
+        try:
+            certs = self.agent.web_certificates()
+        except ApiError:
+            return None
+        now = datetime.now(UTC)
+        for info in certs.values():
+            if info.get("error") or row.domain not in (info.get("names") or []):
+                continue
+            try:
+                if datetime.fromisoformat(info["not_after"]) > now:
+                    return True
+            except (KeyError, ValueError):
+                continue
+        return False
+
+    def _out(
+        self,
+        row: S3Space | None,
+        live: dict | None,
+        agent_error: str | None,
+        https: bool | None = None,
+    ) -> dict:
+        settings = ContainerRepository(self.db).get_settings(self.server.id)
+        out: dict = {
+            "installed": row is not None and row.state not in ("removed", "failed"),
+            "state": row.state if row else "none",
+            "version": row.version if row else None,
+            "installed_at": row.installed_at if row else None,
+            "last_error": row.last_error if row else None,
+            "last_seen_at": row.last_seen_at if row else None,
+            "has_credentials": bool(row and row.admin_token_encrypted),
+            "data_exists": bool(live and live.get("data_exists"))
+            or (row is not None and row.state == "removed"),
+            "uptime_seconds": live.get("uptime_seconds") if live else None,
+            "agent_error": agent_error,
+            "read_only": settings.read_only,
+            "server_name": self.server.name,
+            "is_local": self.server.is_local,
+            "endpoint": self._endpoint(row, https),
+            "domain": row.domain if row else None,
+            "domain_https": https,
+            "web_kind": row.web_kind if row else None,
+            # Published on the host's loopback interface, as a web server needs (None: unknown).
+            "loopback": live.get("loopback") if live else None,
+            "region": REGION,
+        }
+        return out
+
+    def _endpoint(self, row: S3Space | None, https: bool | None) -> str:
+        if row is not None and row.domain:
+            return f"{'https' if https else 'http'}://{row.domain}"
+        return ENDPOINT_LOCAL if self.server.is_local else ENDPOINT_REMOTE
+
+    def logs(self, tail: int) -> dict:
+        self._capable()
+        return self.agent.s3_logs(tail)
+
+    # --- changing ---
+
+    def _guard(self) -> None:
+        if ContainerRepository(self.db).get_settings(self.server.id).read_only:
+            raise ApiError(403, "containers_read_only")
+        self._capable()
+
+    def install(self, *, actor: str, source: str) -> dict:
+        return self._run("install", actor, source, self._install)
+
+    def act(self, action: str, *, actor: str, source: str) -> dict:
+        if action not in ACTIONS:
+            raise ApiError(404, "not_found")
+        return self._run(action, actor, source, lambda: self._act(action))
+
+    def delete_data(self, confirm: str, *, actor: str, source: str) -> dict:
+        def run() -> dict:
+            if confirm != self.server.name:
+                raise ApiError(422, "confirmation_mismatch", fields={"confirm": "mismatch"})
+            row = self.repo.get(self.server.id)
+            if row is not None and row.state not in ("removed", "failed"):
+                raise ApiError(409, "s3_running")
+            if row is not None and row.domain:
+                raise ApiError(409, "s3_domain_set")
+            live = self.agent.s3_action("delete-data")
+            if row is not None:
+                self.repo.delete(row)
+                self.db.commit()
+            return live
+
+        return self._run("delete_data", actor, source, run)
+
+    def _install(self) -> dict:
+        row = self.repo.get(self.server.id)
+        if row is not None and row.state not in REINSTALLABLE:
+            raise ApiError(409, "s3_exists")
+        admin_token = secrets.token_urlsafe(32)
+        rpc_secret = secrets.token_hex(32)
+        register_secret(admin_token)
+        register_secret(rpc_secret)
+        now = utcnow()
+        if row is None:
+            row = S3Space(server_id=self.server.id, state="installing", created_at=now)
+            self.repo.add(row)
+        row.state = "installing"
+        row.last_error = None
+        row.admin_token_encrypted = crypto.encrypt(admin_token)
+        try:
+            self.db.commit()
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise ApiError(409, "s3_exists") from exc
+        try:
+            live = self.agent.s3_install(admin_token, rpc_secret)
+        except ApiError as exc:
+            row = self.repo.get(self.server.id)
+            if row is not None:
+                row.state = "failed"
+                row.last_error = f"{exc.code}: {exc.detail}"[:300] if exc.detail else exc.code
+                self.db.commit()
+            raise
+        row = self.repo.get(self.server.id)
+        row.state = live["state"]
+        row.version = live.get("version")
+        row.installed_at = utcnow()
+        row.last_seen_at = row.installed_at
+        self.db.commit()
+        return live
+
+    def _act(self, action: str) -> dict:
+        row = self.repo.get(self.server.id)
+        if row is None or row.state == "removed":
+            raise ApiError(404, "s3_not_installed")
+        if row.state == "failed":
+            # The agent cleaned up after the failure; only the failed entry can be dismissed.
+            if action != "remove":
+                raise ApiError(404, "s3_not_installed")
+            live = self.agent.s3_status()
+            if live.get("installed"):
+                live = self.agent.s3_action("remove")
+            row.state = "removed"
+            self.db.commit()
+            return live
+        live = self.agent.s3_action(action)
+        row.state = "removed" if action == "remove" else live["state"]
+        row.last_seen_at = utcnow()
+        self.db.commit()
+        return live
+
+    def _run(self, action: str, actor: str, source: str, work, target: str = "", view=True):
+        try:
+            self._guard()
+            result = work()
+        except ApiError as exc:
+            detail = " ".join(part for part in (target, exc.detail) if part)
+            self._audit(actor, source, action, exc.code, detail or None)
+            raise
+        self._audit(actor, source, action, "ok", target or None)
+        logger.info("%s (%s) did %s on the S3 space of %s", actor, source, action, self.server.name)
+        return self.view() if view else result
+
+    def _audit(self, actor: str, source: str, action: str, result: str, detail: str | None) -> None:
+        self.repo.add_action(
+            S3Action(
+                created_at=utcnow(),
+                actor=actor[:100],
+                source=source,
+                server_id=self.server.id,
+                server_name=self.server.name[:60],
+                action=action,
+                result=result[:64],
+                detail=(detail or None) and detail[:300],
+            )
+        )
+        self.db.commit()
+
+    # --- buckets, keys and who may use what ---
+
+    def _token(self) -> str:
+        """The admin token, for the agent; the space must be installed and running."""
+        row = self.repo.get(self.server.id)
+        if row is None or not row.admin_token_encrypted or row.state in ("removed", "failed"):
+            raise ApiError(404, "s3_not_installed")
+        if row.state not in ("running", "unhealthy"):
+            raise ApiError(409, "s3_not_running")
+        token = crypto.decrypt(row.admin_token_encrypted)
+        register_secret(token)
+        return token
+
+    def _admin(self, path: str, **payload) -> dict:
+        self._capable(buckets=True)
+        return self.agent.s3_admin(path, {"admin_token": self._token(), **payload})
+
+    def buckets(self) -> list[dict]:
+        return self._admin("buckets/list")["buckets"]
+
+    def keys(self) -> list[dict]:
+        return self._admin("keys/list")["keys"]
+
+    def create_bucket(
+        self, name: str, max_size: int | None, max_objects: int | None, *, actor: str, source: str
+    ) -> dict:
+        return self._change(
+            "bucket_create",
+            actor,
+            source,
+            name,
+            lambda: self._admin(
+                "buckets/create", name=name, max_size=max_size, max_objects=max_objects
+            ),
+        )
+
+    def set_quota(
+        self, name: str, max_size: int | None, max_objects: int | None, *, actor: str, source: str
+    ) -> dict:
+        return self._change(
+            "bucket_quota",
+            actor,
+            source,
+            name,
+            lambda: self._admin(
+                "buckets/quota", name=name, max_size=max_size, max_objects=max_objects
+            ),
+        )
+
+    def delete_bucket(self, name: str, confirm: str, *, actor: str, source: str) -> None:
+        def work() -> dict:
+            if confirm != name:
+                raise ApiError(422, "confirmation_mismatch", fields={"confirm": "mismatch"})
+            return self._admin("buckets/delete", name=name)
+
+        self._change("bucket_delete", actor, source, name, work)
+
+    def create_key(self, name: str, *, actor: str, source: str) -> dict:
+        """The key with its secret: shown once, never stored by the panel."""
+        key = self._change(
+            "key_create", actor, source, name, lambda: self._admin("keys/create", name=name)
+        )
+        register_secret(key["secret_key"])
+        return key
+
+    def delete_key(self, key_id: str, *, actor: str, source: str) -> None:
+        self._change(
+            "key_delete", actor, source, key_id, lambda: self._admin("keys/delete", key_id=key_id)
+        )
+
+    def set_grant(
+        self,
+        bucket: str,
+        key_id: str,
+        read: bool,
+        write: bool,
+        owner: bool,
+        *,
+        actor: str,
+        source: str,
+    ) -> dict:
+        flags = "".join(c for c, on in (("r", read), ("w", write), ("o", owner)) if on) or "-"
+        return self._change(
+            "grant_set",
+            actor,
+            source,
+            f"{bucket} {key_id} {flags}",
+            lambda: self._admin(
+                "grants", bucket=bucket, key_id=key_id, read=read, write=write, owner=owner
+            ),
+        )
+
+    def _change(self, action: str, actor: str, source: str, target: str, work) -> dict:
+        return self._run(action, actor, source, work, target=target, view=False)
+
+    # --- a domain with HTTPS, through the server's web server ---
+
+    def _web(self) -> WebServerService:
+        return WebServerService(self.db, self.agent, self.server)
+
+    def set_domain(self, domain: str, kind: str, *, actor: str, source: str) -> dict:
+        """Serve the space on a domain: a reverse-proxy site on the server's nginx or Apache."""
+        name = domain.strip().lower()
+
+        def work() -> dict:
+            if not DOMAIN_RE.fullmatch(name) or len(name) > 253:
+                raise ApiError(422, "invalid_domain", fields={"domain": "invalid_domain"})
+            row = self.repo.get(self.server.id)
+            if row is None or row.state in ("removed", "failed"):
+                raise ApiError(404, "s3_not_installed")
+            if row.state not in ("running", "unhealthy"):
+                raise ApiError(409, "s3_not_running")
+            if row.domain:
+                raise ApiError(409, "s3_domain_exists")
+            if not self.agent.s3_status().get("loopback"):
+                # Installed before the port was published: installing again keeps the data.
+                raise ApiError(409, "s3_needs_reinstall")
+            result = self._web().change(
+                kind,
+                "create",
+                name,
+                lambda: self.agent.web_create(kind, {"template": "s3", "domains": [name]}),
+                actor=actor,
+                source=source,
+            )
+            if not result.get("ok"):
+                raise ApiError(409, result.get("code") or "web_change_failed", result.get("output"))
+            row.domain, row.web_kind, row.web_site_path = name, kind, result.get("path")
+            self.db.commit()
+            return result
+
+        return self._run("domain_set", actor, source, work, target=name)
+
+    def issue_certificate(self, email: str | None, *, actor: str, source: str) -> dict:
+        """Ask Let's Encrypt for the domain's certificate (a job the page follows)."""
+
+        def work() -> dict:
+            row = self._with_domain()
+            web = self._web()
+            payload = {
+                "domains": [row.domain],
+                "email": email or web.settings.acme_email,
+                "redirect": True,
+            }
+            return web.start_job(
+                row.web_kind,
+                "certbot_issue",
+                row.domain,
+                lambda: self.agent.web_certbot_issue(row.web_kind, payload),
+                actor=actor,
+                source=source,
+            )
+
+        job = self._run("domain_cert", actor, source, work, target=self._domain_name(), view=False)
+        return job
+
+    def remove_domain(self, *, actor: str, source: str) -> dict:
+        """Stop serving the space on its domain: the site is switched off (its file stays)."""
+
+        def work() -> dict:
+            row = self._with_domain()
+            result = self._web().change(
+                row.web_kind,
+                "disable",
+                row.web_site_path or row.domain,
+                lambda: self.agent.web_enabled(row.web_kind, row.web_site_path, False),
+                actor=actor,
+                source=source,
+            )
+            if not result.get("ok"):
+                raise ApiError(409, result.get("code") or "web_change_failed", result.get("output"))
+            row.domain = row.web_kind = row.web_site_path = None
+            self.db.commit()
+            return result
+
+        return self._run("domain_remove", actor, source, work, target=self._domain_name())
+
+    def _with_domain(self) -> S3Space:
+        row = self.repo.get(self.server.id)
+        if row is None or not row.domain or not row.web_kind:
+            raise ApiError(404, "s3_no_domain")
+        return row
+
+    def _domain_name(self) -> str:
+        row = self.repo.get(self.server.id)
+        return row.domain if row and row.domain else ""

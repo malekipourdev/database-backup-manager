@@ -15,6 +15,7 @@ from mbp.api import (
     notifications,
     project_folders,
     projects,
+    s3,
     schedules,
     servers,
     storage,
@@ -133,8 +134,8 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
 
     # Unauthenticated: health check (no data), login, and the external API's documentation.
-    # Everything else requires a valid session and the CSRF header (Constitution Principle
-    # I), or, under /api/v1, an API key with the needed scope.
+    # Everything else requires a valid session and the CSRF header,
+    # or, under /api/v1, an API key with the needed scope.
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(auth.public_router, prefix=API_PREFIX)
     protected = [Depends(require_session), Depends(require_csrf)]
@@ -155,6 +156,7 @@ def create_app() -> FastAPI:
         project_folders.router,
         servers.router,
         webservers.router,
+        s3.router,
         webhooks.router,
     ]
     for router in features:

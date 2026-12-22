@@ -27,6 +27,7 @@ from cryptography import x509
 
 from mbp.agent.docker import DockerError
 from mbp.agent.hostexec import HostResult, HostRunner
+from mbp.agent.s3 import S3_TARGET
 from mbp.agent.webserver import (
     APACHE_MAINS,
     DISABLED_SUFFIX,
@@ -59,7 +60,7 @@ URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?"
 DIR_RE = re.compile(r"/[A-Za-z0-9._@/\-]*")
 FPM_RE = re.compile(r"(unix:/[A-Za-z0-9._/\-]+|127\.0\.0\.1:\d{1,5}|localhost:\d{1,5})")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,63}")
-TEMPLATES = ("proxy", "php", "static", "redirect")
+TEMPLATES = ("proxy", "php", "static", "redirect", "s3")
 
 STATUS_SH = r"""
 svc=$1; bin=$2; shift 2
@@ -991,7 +992,10 @@ def render_site(flavor: Flavor, spec: dict, ipv6: bool = True) -> tuple[str, str
     if not SITE_NAME_RE.fullmatch(name) or name.startswith(MAINTENANCE_PREFIX.rstrip("-")):
         raise WebError("invalid_site_name", 400)
     values: dict[str, str] = {}
-    if template == "proxy":
+    if template == "s3":
+        # The managed S3 space of this server: the target is never taken from the panel.
+        values["target"] = S3_TARGET
+    elif template == "proxy":
         values["target"] = _field(spec, "target", URL_RE, "invalid_target")
     elif template == "php":
         values["root"] = _field(spec, "root", DIR_RE, "invalid_root")
@@ -1023,7 +1027,28 @@ def _nginx_site(name: str, names: list[str], template: str, v: dict, ipv6: bool)
         f"    error_log /var/log/nginx/{name}.error.log;",
         "",
     ]
-    if template == "proxy":
+    if template == "s3":
+        # Objects can be large and are signed with the Host header: no size limit, no
+        # buffering, the original Host kept.
+        lines += [
+            "    client_max_body_size 0;",
+            "",
+            "    location / {",
+            f"        proxy_pass {v['target']};",
+            "        proxy_http_version 1.1;",
+            "        proxy_set_header Host $http_host;",
+            "        proxy_set_header X-Real-IP $remote_addr;",
+            "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+            "        proxy_set_header X-Forwarded-Proto $scheme;",
+            '        proxy_set_header Connection "";',
+            "        proxy_buffering off;",
+            "        proxy_request_buffering off;",
+            "        proxy_connect_timeout 300s;",
+            "        proxy_send_timeout 600s;",
+            "        proxy_read_timeout 600s;",
+            "    }",
+        ]
+    elif template == "proxy":
         lines += [
             "    client_max_body_size 50m;",
             "",
@@ -1092,7 +1117,19 @@ def _apache_site(
         lines.append(f"    ServerAlias {' '.join(names[1:])}")
     lines += [*logs, ""]
     modules: list[str] = []
-    if template == "proxy":
+    if template == "s3":
+        target = v["target"].rstrip("/") + "/"
+        lines += [
+            "    ProxyPreserveHost On",
+            "    ProxyRequests Off",
+            "    AllowEncodedSlashes NoDecode",
+            "    ProxyTimeout 600",
+            "    LimitRequestBody 0",
+            f"    ProxyPass / {target} nocanon",
+            f"    ProxyPassReverse / {target}",
+        ]
+        modules = ["proxy", "proxy_http"]
+    elif template == "proxy":
         target = v["target"].rstrip("/") + "/"
         lines += [
             "    ProxyPreserveHost On",

@@ -36,6 +36,8 @@ from mbp.agent.docker import (
 )
 from mbp.agent.host import HostProbe
 from mbp.agent.hostexec import DockerHostRunner
+from mbp.agent.s3 import ACTIONS as S3_ACTIONS
+from mbp.agent.s3 import S3Manager
 from mbp.agent.webmanage import WebManager
 from mbp.backups import dump_command
 from mbp.security import agent_auth
@@ -71,6 +73,9 @@ class AgentSettings(BaseSettings):
     # The image of the helper container that runs web server commands on the host; empty:
     # the agent's own image.
     host_helper_image: str = ""
+    # The panel's internal network, which the managed S3 container joins (the panel's own
+    # server only; on another server it is published on the loopback interface instead).
+    s3_network: str = "mbp-net"
 
     @property
     def remote(self) -> bool:
@@ -94,6 +99,47 @@ class DeployRequest(BaseModel):
     credential: str | None = Field(default=None, max_length=20000)
     mode: str = Field(default="deploy", max_length=16)
     folder: str | None = Field(default=None, max_length=60)
+
+
+class S3Install(BaseModel):
+    admin_token: str = Field(min_length=32, max_length=128)
+    rpc_secret: str = Field(min_length=64, max_length=64)
+
+
+class S3Admin(BaseModel):
+    """Every bucket and key operation carries the admin token: the agent keeps none."""
+
+    admin_token: str = Field(min_length=32, max_length=128)
+
+
+class S3BucketCreate(S3Admin):
+    name: str = Field(max_length=63)
+    max_size: int | None = Field(default=None, ge=0, le=2**50)
+    max_objects: int | None = Field(default=None, ge=0, le=2**40)
+
+
+class S3BucketName(S3Admin):
+    name: str = Field(max_length=63)
+
+
+class S3Quota(S3BucketName):
+    max_size: int | None = Field(default=None, ge=0, le=2**50)
+    max_objects: int | None = Field(default=None, ge=0, le=2**40)
+
+
+class S3KeyCreate(S3Admin):
+    name: str = Field(max_length=64)
+
+
+class S3KeyId(S3Admin):
+    key_id: str = Field(max_length=40)
+
+
+class S3Grant(S3KeyId):
+    bucket: str = Field(max_length=63)
+    read: bool = False
+    write: bool = False
+    owner: bool = False
 
 
 class HelloRequest(BaseModel):
@@ -179,6 +225,7 @@ def create_agent_app(
     deployer: DeployManager | None = None,
     cert_fingerprint: str = "",
     web: WebManager | None = None,
+    s3: S3Manager | None = None,
 ) -> FastAPI:
     """`cert_fingerprint`: of the agent's TLS certificate, in remote mode."""
     docker = docker or DockerClient(settings.docker_host)
@@ -202,6 +249,7 @@ def create_agent_app(
     )
     token = settings.token()
     remote = settings.remote
+    s3 = s3 or S3Manager(docker, remote=remote, network=settings.s3_network)
     cache = StatsCache()
     pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="mbp-agent")
     app = FastAPI(title="MBP agent", docs_url=None, redoc_url=None, openapi_url=None)
@@ -368,7 +416,7 @@ def create_agent_app(
     @app.get("/v1/capabilities", dependencies=auth)
     def capabilities() -> dict:
         # folders: projects in <projects dir>/<folder>/<name>, moved there on deploy.
-        return {"deploy_modes": list(DEPLOY_MODES), "folders": True}
+        return {"deploy_modes": list(DEPLOY_MODES), "folders": True, "s3": True, "s3_buckets": True}
 
     @app.get("/v1/deploy/{job_id}/images", dependencies=auth)
     def deploy_images(job_id: str) -> StreamingResponse:
@@ -502,6 +550,64 @@ def create_agent_app(
     @app.post("/v1/webservers/{kind}/certbot/install", dependencies=auth)
     def web_certbot_install(kind: WebKind) -> dict:
         return web.certbot_install(kind).view()
+
+    # --- the managed S3 space of this server ---
+
+    @app.get("/v1/s3", dependencies=auth)
+    def s3_status() -> dict:
+        return s3.status()
+
+    @app.get("/v1/s3/logs", dependencies=auth)
+    def s3_logs(tail: int = Query(default=200, ge=1, le=MAX_LOG_LINES)) -> dict:
+        return s3.logs(tail)
+
+    @app.post("/v1/s3/install", dependencies=auth)
+    def s3_install(body: S3Install) -> dict:
+        result = s3.install(body.admin_token, body.rpc_secret)
+        logger.info("Installed the S3 space")
+        return result
+
+    @app.post("/v1/s3/{action}", dependencies=auth)
+    def s3_action(action: Literal[S3_ACTIONS]) -> dict:  # type: ignore[valid-type]
+        result = s3.act(action)
+        logger.info("S3 space: %s", action)
+        return result
+
+    @app.post("/v1/s3/admin/buckets/list", dependencies=auth)
+    def s3_buckets(body: S3Admin) -> dict:
+        return {"buckets": s3.list_buckets(body.admin_token)}
+
+    @app.post("/v1/s3/admin/buckets/create", dependencies=auth)
+    def s3_bucket_create(body: S3BucketCreate) -> dict:
+        return s3.create_bucket(body.admin_token, body.name, body.max_size, body.max_objects)
+
+    @app.post("/v1/s3/admin/buckets/quota", dependencies=auth)
+    def s3_bucket_quota(body: S3Quota) -> dict:
+        return s3.set_quota(body.admin_token, body.name, body.max_size, body.max_objects)
+
+    @app.post("/v1/s3/admin/buckets/delete", dependencies=auth)
+    def s3_bucket_delete(body: S3BucketName) -> dict:
+        s3.delete_bucket(body.admin_token, body.name)
+        return {}
+
+    @app.post("/v1/s3/admin/keys/list", dependencies=auth)
+    def s3_keys(body: S3Admin) -> dict:
+        return {"keys": s3.list_keys(body.admin_token)}
+
+    @app.post("/v1/s3/admin/keys/create", dependencies=auth)
+    def s3_key_create(body: S3KeyCreate) -> dict:
+        return s3.create_key(body.admin_token, body.name)
+
+    @app.post("/v1/s3/admin/keys/delete", dependencies=auth)
+    def s3_key_delete(body: S3KeyId) -> dict:
+        s3.delete_key(body.admin_token, body.key_id)
+        return {}
+
+    @app.post("/v1/s3/admin/grants", dependencies=auth)
+    def s3_grant(body: S3Grant) -> dict:
+        return s3.set_grant(
+            body.admin_token, body.bucket, body.key_id, body.read, body.write, body.owner
+        )
 
     # --- databases on this server ---
 

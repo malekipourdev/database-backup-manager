@@ -34,6 +34,7 @@ const PAGES = [
   /^\/servers$/,
   /^\/containers$/,
   /^\/webservers$/,
+  /^\/s3$/,
   /^\/projects(\/new)?$/,
   /^\/notifications$/,
   /^\/bots$/,

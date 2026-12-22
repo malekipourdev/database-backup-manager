@@ -312,6 +312,8 @@ def test_every_path_parameter_is_accounted_for(app):
         "ref",  # containers: on the `server` parameter's server
         "action",
         "kind",  # web servers: same
+        "name",  # S3 buckets: the space of the `server` parameter's server
+        "key_id",  # S3 access keys: same
         "job_id",
         "platform",  # bots, webhooks, folders: refused or panel-wide
         "admin_id",

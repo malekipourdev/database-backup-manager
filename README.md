@@ -865,6 +865,64 @@ The certificate stays in its volume, so the panel keeps trusting it. To remove t
 made next time: connect again), and delete the server in the panel once it has no projects or
 databases.
 
+## S3 storage (your own S3 space)
+
+The panel can run an S3-compatible storage ([Garage](https://garagehq.deuxfleurs.fr/)) on any
+server it manages, the panel's own included, and manage it from the **S3 storage** page. This is
+separate from *Remote storage (S3)* above, which only sends backups to a service somebody else
+runs. One space per server; it follows the server switcher.
+
+The **Space** tab installs, shows the state, version, uptime and logs of, starts, stops and
+removes the space. The **Buckets** and **Access keys** tabs manage what is inside it, and the
+**Domain** tab makes the space reachable from other servers (see below).
+
+### Buckets and keys for your projects
+
+- Give each project its own **bucket** and its own **access key**, and let the key use only that
+  bucket. A key's rights on a bucket are *read only*, *read & write* or *owner*; a change applies
+  at once, and taking the rights away (or deleting the key) stops the key immediately.
+- A bucket can have a **size limit** and an **object limit**; the service refuses writes beyond
+  them. Only an empty bucket can be deleted, and you type its name to confirm.
+- **The secret key is shown once**, when the key is created. The panel does not keep it and cannot
+  show it again: if it is lost, delete the key and make a new one.
+- A project uses it like any S3 service: path-style addressing, region `garage`, and the endpoint
+  the page shows. Without a domain that endpoint works only for containers on the panel's own
+  network (panel's server) or on the server itself (another server); with a domain it is the HTTPS
+  address.
+- Everything is recorded in the audit log (who, from where, result), follows the server's
+  read-only setting, and is also available in the external API (`s3:read` / `s3:write`).
+
+- **Needs the agent.** On the panel's own server turn on the agent (`COMPOSE_PROFILES=containers`,
+  see *Containers*). On another server the agent must be up to date (`git pull`, then
+  `docker compose -f docker-compose.agent.yml --env-file .env.agent up -d --build`); its token
+  does not change. The page says which of the two applies.
+- **Not reachable from outside by default.** The S3 port is published on the host's `127.0.0.1`
+  only (and, on the panel's own server, the container also joins the panel's internal network);
+  the admin port is never published on the panel's own server and is loopback-only elsewhere.
+  Garage's web console is off.
+- **A domain with HTTPS (Domain tab).** Point a DNS name at the server, open ports 80 and 443, and
+  the panel creates a reverse-proxy site on the server's nginx or Apache (through the Web servers
+  feature, so it is tested and rolled back on error, audited and follows its read-only setting) and
+  gets a Let's Encrypt certificate. The site's target is fixed by the agent to `127.0.0.1:3900`;
+  the panel cannot choose another. Only signed requests are served; the admin API is not proxied.
+  Uploads are not size-limited by the proxy. While a domain is set, *Delete data* is refused.
+  A space installed before this feature must be removed and installed again (data is kept).
+- **Learn it in the panel.** *Help → Remote storage and retention* has step-by-step articles for
+  installing, buckets and keys, the domain, and connecting projects (AWS CLI, boto3).
+- **Pinned.** The image is pinned by version and digest in `backend/src/mbp/agent/s3.py`; changing
+  it is a code change. The agent builds the container itself from fixed values and never accepts
+  an image, compose file or command from the panel.
+- **Credentials.** The panel generates them, stores the admin token encrypted and never returns it.
+  The agent writes them into the container as files readable by root only, not as environment
+  variables or command-line arguments, and keeps no copy.
+- **Remove keeps your data** (two Docker volumes, `mbp-s3-data` and `mbp-s3-meta`). *Delete data*
+  is a separate action: the space must be removed first and you type the server's name.
+- **Audit log.** Installing, starting, stopping, removing, deleting data and the domain are recorded with who
+  did it and the result. They follow the server's read-only setting of the *Containers* page.
+- A server with a space (or its data) cannot be deleted from the panel.
+
+Keeping backups on the same server as the database does not protect you if you lose that server.
+
 ## External API
 
 Everything the dashboard does is also an HTTP API for your own software, at `/api/v1`: the same
@@ -1072,6 +1130,3 @@ uv run pytest -m integration   # real MySQL 8.4, MariaDB 11.8 and S3 (RustFS) co
 cd frontend
 npm run lint && npm run format:check && npm test && npm run build
 ```
-
-Specifications, the plan and the task list are in [`specs/`](specs/). The project principles are
-in [`.specify/memory/constitution.md`](.specify/memory/constitution.md).

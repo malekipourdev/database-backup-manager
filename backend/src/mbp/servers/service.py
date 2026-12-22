@@ -15,6 +15,7 @@ from mbp.containers.agent_client import AgentClient
 from mbp.db import utcnow
 from mbp.logging import register_secret
 from mbp.models import ContainerSettings, Server
+from mbp.repositories.s3_repository import S3Repository
 from mbp.repositories.server_repository import ServerRepository
 from mbp.security import agent_auth, crypto
 from mbp.servers.registry import get_registry, server_token
@@ -117,6 +118,8 @@ class ServerService:
     def delete(self, server: Server) -> None:
         if server.is_local:
             raise ApiError(409, "server_is_local")
+        if S3Repository(self.db).get(server.id) is not None:
+            raise ApiError(409, "server_has_s3")
         usage = self.repo.usage(server.id)
         if usage["projects"] or usage["instances"]:
             raise ApiError(409, "server_in_use", detail=f"{usage['projects']}:{usage['instances']}")

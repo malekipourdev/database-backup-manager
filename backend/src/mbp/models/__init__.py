@@ -16,6 +16,7 @@ from mbp.models.notification import AlertState, NotificationLog, NotificationSet
 from mbp.models.project import Deployment, Project
 from mbp.models.project_folder import ProjectFolder
 from mbp.models.remote_storage import RemoteStorageSettings
+from mbp.models.s3 import S3Action, S3Space
 from mbp.models.schedule import BackupSchedule
 from mbp.models.selection import DbSelection
 from mbp.models.server import Server
@@ -48,6 +49,8 @@ __all__ = [
     "Project",
     "ProjectFolder",
     "RemoteStorageSettings",
+    "S3Action",
+    "S3Space",
     "Server",
     "WebAction",
     "WebCheck",

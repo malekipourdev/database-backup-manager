@@ -393,6 +393,155 @@ Good to know:
 
 The history entry stays and shows when and why the file was removed.
 
+@@article s3-space /s3
+@title Your own S3 space: install and manage
+@summary Run an S3 storage on a server with one click, and what each button does.
+The **S3 storage** page lets the panel run its own S3-compatible storage (Garage) on the current server, the panel's own server included. This is different from [Remote storage](#remote-storage), which only sends backups to a service somebody else runs. Here **you are the provider**: your projects, on any server, can keep their files in it.
+
+There is **one space per server**, and the page follows the Current server card.
+
+## Before you start
+
+- The server's **agent** must be running. On the panel's own server turn on container management ([guide](#containers-enable)). On another server the agent must be up to date: `git pull`, then `docker compose -f docker-compose.agent.yml --env-file .env.agent up -d --build`. The page tells you which of the two applies.
+- Container management must not be in read-only mode: the S3 page follows that setting.
+- Disk space: files are stored on this server, in two Docker volumes.
+
+## Install
+
+1. Open **S3 storage** and press **Install**. The first install downloads the image (about 30 MB), which can take a minute.
+2. The panel creates the credentials, the agent starts the container and the page shows **Running** with the version and uptime.
+
+## The Space tab
+
+| Button      | What it does                                                                                       |
+| ----------- | -------------------------------------------------------------------------------------------------- |
+| Stop        | Stops the service. Projects cannot reach their files until you press **Start**.                    |
+| Start       | Starts it again; nothing is lost.                                                                  |
+| Remove      | Removes the container. **Your data is kept** in the volumes; **Install again** brings it back.     |
+| Delete data | Erases everything. Needs the space to be removed first, and you type the server's name to confirm. |
+
+The tab also shows the logs. If the state is **Unhealthy**, read the logs first.
+
+> ! **Delete data** cannot be undone. Files in the space are not backed up anywhere else: keep your own copy of anything important.
+
+Everything you do here is recorded (who, from where, result). A server that has a space cannot be deleted from the panel until the space and its data are gone.
+
+@@article s3-buckets-keys /s3
+@title Buckets and access keys
+@summary One bucket and one key per project, limits, and permission levels.
+Give **each project its own bucket and its own access key**. Then a leaked key exposes one project, not all of them.
+
+## Buckets
+
+Under **S3 storage → Buckets**:
+
+1. Press **New bucket** and type a name: 3 to 63 lowercase letters, digits, dots or hyphens (e.g. `shop-media`).
+2. Optionally set a **size limit** and an **object limit**. The service refuses writes beyond them. You can change them later.
+3. To delete a bucket it must be **empty**, and you type its name to confirm.
+
+## Access keys
+
+Under **Access keys**:
+
+1. Press **New key** and name it after the project (e.g. `shop-prod`).
+2. The **secret key is shown once**. Copy it into the project's configuration at once. The panel does not keep it and cannot show it again; if it is lost, delete the key and make a new one.
+3. A new key can do **nothing** yet. Give it a level on each bucket it needs:
+
+| Level        | Can                                   |
+| ------------ | ------------------------------------- |
+| No access    | Nothing                               |
+| Read only    | List and download                     |
+| Read & write | Also upload and delete files          |
+| Owner (full) | Also manage the bucket's own settings |
+
+Changes apply immediately. Taking the rights away, or deleting the key, stops it at once.
+
+> ! Never paste a secret key into a chat or ticket. If it leaked, delete the key and create another.
+
+@@article s3-domain /s3
+@title Reaching the space from other servers (domain and HTTPS)
+@summary Give the space a domain with a free certificate so projects on any server can use it.
+By default the space is reachable only on its own server (and, on the panel's server, on the panel's internal network). To let **projects on other servers** use it, give it a domain with HTTPS. The panel does this through the server's own **nginx or Apache**.
+
+## What you need first
+
+- A **domain name** only for S3, e.g. `s3.example.com`, whose DNS record points to this server.
+- **Ports 80 and 443** open to the internet (Let's Encrypt needs them).
+- nginx or Apache installed on this server and shown on the [Web servers](/webservers) page, with certbot ([guide](#webservers-ssl)). The Web servers page must not be in read-only mode.
+- The space must be running. A space installed before this feature existed has to be removed and installed again (**the data is kept**); the Domain tab tells you.
+
+## Steps
+
+1. Open **S3 storage → Domain**, type the domain, choose nginx or Apache and press **Set up the domain**. The panel adds a reverse-proxy site (HTTP only for now).
+2. Press **Get the HTTPS certificate** (an email for expiry notices is optional). The panel follows the job and shows its output. The certificate renews by itself.
+3. When the badge says **HTTPS**, the page shows the address projects should use, e.g. `https://s3.example.com`.
+
+> ! Until the certificate is in place, keys and files travel unencrypted over HTTP. Do not let a project use the address before the badge says HTTPS.
+
+## Good to know
+
+- Only requests signed with a valid access key are answered. The admin interface is never exposed through the domain.
+- The site accepts uploads of any size; large files are streamed.
+- **Remove the domain** switches the site off at once. The space and its data are untouched, but projects using the domain lose access.
+- While a domain is set, **Delete data** is refused: remove the domain first.
+- If it fails, read the message: usually DNS does not point here yet, port 80 or 443 is closed, or the web server refused the configuration (nothing is changed then).
+
+@@article s3-connect /s3
+@title Connecting a project to your S3 space
+@summary Endpoint, region, path-style, and examples for code, the AWS CLI and the panel itself.
+Any software that speaks S3 can use the space. Use these values (the page shows them too, and the key dialog offers a ready-made snippet):
+
+| Setting       | Value                                                            |
+| ------------- | ---------------------------------------------------------------- |
+| Endpoint      | The address on the Domain tab, e.g. `https://s3.example.com`     |
+| Region        | `garage`                                                         |
+| Addressing    | **Path-style** (the bucket is in the path, not in the host name) |
+| Access key ID | The key's ID (starts with `GK`)                                  |
+| Secret key    | The secret shown once when the key was created                   |
+| Bucket        | The project's bucket                                             |
+
+Without a domain, the endpoint is only reachable on the same server: `http://mbp-s3:3900` for containers on the panel's internal network (the panel's own server), or `http://127.0.0.1:3900` on another server itself.
+
+## AWS CLI
+
+```bash
+export AWS_ACCESS_KEY_ID=GK...            # the key ID
+export AWS_SECRET_ACCESS_KEY=...          # the secret
+export AWS_DEFAULT_REGION=garage
+aws --endpoint-url https://s3.example.com s3 cp ./file.txt s3://shop-media/file.txt
+aws --endpoint-url https://s3.example.com s3 ls s3://shop-media/
+```
+
+## Python (boto3)
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3",
+    endpoint_url="https://s3.example.com",
+    aws_access_key_id="GK...",
+    aws_secret_access_key="...",
+    region_name="garage",
+    config=Config(s3={"addressing_style": "path"}),
+)
+s3.upload_file("file.txt", "shop-media", "file.txt")
+```
+
+In other tools look for the setting called "path-style", "force path style" or "use path access".
+
+## Use it for the panel's own backups
+
+The space can be the destination of the panel's database backups: under **Storage & retention → Remote storage** enter the endpoint, region `garage`, the bucket, a key with **Read & write** on it, and turn **Path-style** on ([guide](#remote-storage)). Remember that the backups then live on a server you run: keep a copy somewhere else too.
+
+## Security checklist
+
+- One bucket and one key per project; read-only keys where writing is not needed.
+- Always use the HTTPS address from other servers.
+- Delete keys of projects that no longer exist.
+- The space is not a backup of itself: copy important data elsewhere.
+
 @@category alerts alerts Notifications and bots
 
 @@article notifications /notifications
@@ -1395,6 +1544,27 @@ Paths are under `/api/v1`. `{kind}` is `nginx` or `apache`; `{ref}` a container'
 | PATCH  | `/webservers/-/checks/{check_id}`        | Change a health check                                   | `webservers:write` |
 | DELETE | `/webservers/-/checks/{check_id}`        | Delete a health check                                   | `webservers:write` |
 | POST   | `/webservers/-/checks/{check_id}/run`    | Run a health check now                                  | `webservers:write` |
+
+## S3 storage
+
+| Method | Path                       | What it does                                             | Scope      |
+| ------ | -------------------------- | -------------------------------------------------------- | ---------- |
+| GET    | `/s3`                      | The server's S3 space: state, version, uptime, domain    | `s3:read`  |
+| GET    | `/s3/logs`                 | The S3 service's last log lines (`?tail=`)               | `s3:read`  |
+| POST   | `/s3/install`              | Install the space (one per server)                       | `s3:write` |
+| POST   | `/s3/{action}`             | `start`, `stop` or `remove` (remove keeps the data)      | `s3:write` |
+| POST   | `/s3/delete-data`          | Delete a removed space's data; the body names the server | `s3:write` |
+| GET    | `/s3/buckets`              | Buckets with size, limits and the keys that may use them | `s3:read`  |
+| POST   | `/s3/buckets`              | Create a bucket (optional `max_size`, `max_objects`)     | `s3:write` |
+| PUT    | `/s3/buckets/{name}/quota` | Set or clear a bucket's limits                           | `s3:write` |
+| DELETE | `/s3/buckets/{name}`       | Delete an empty bucket (`?confirm=` repeats its name)    | `s3:write` |
+| GET    | `/s3/keys`                 | Access keys and the buckets each may use                 | `s3:read`  |
+| POST   | `/s3/keys`                 | Create a key; the secret is returned only this once      | `s3:write` |
+| DELETE | `/s3/keys/{key_id}`        | Delete a key                                             | `s3:write` |
+| PUT    | `/s3/grants`               | What a key may do in a bucket: read, write, owner        | `s3:write` |
+| PUT    | `/s3/domain`               | Serve the space on a domain through nginx or Apache      | `s3:write` |
+| POST   | `/s3/domain/certificate`   | Get its Let's Encrypt certificate (a job; poll it)       | `s3:write` |
+| DELETE | `/s3/domain`               | Stop serving the space on its domain                     | `s3:write` |
 
 ## Alerts
 

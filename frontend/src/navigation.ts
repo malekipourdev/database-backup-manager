@@ -4,6 +4,7 @@ import {
   Archive,
   Bell,
   ClockCountdown,
+  Cloud,
   Code,
   Cube,
   Database,
@@ -56,6 +57,7 @@ export const NAV_GROUPS: NavGroup[] = [
         scoped: true,
         keywords: "nav.keywords.webservers",
       },
+      { to: "/s3", label: "nav.s3", icon: Cloud, scoped: true, keywords: "nav.keywords.s3" },
     ],
   },
   {

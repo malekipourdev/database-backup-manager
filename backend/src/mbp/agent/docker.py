@@ -208,6 +208,59 @@ class DockerClient:
     def remove(self, ref: str) -> None:
         self._request("DELETE", f"/containers/{ref}", params={"force": "1", "v": "1"})
 
+    # --- images, volumes and files, for the managed S3 container (mbp.agent.s3) ---
+
+    def image_present(self, ref: str) -> bool:
+        try:
+            self._request("GET", f"/images/{ref}/json")
+        except DockerError as exc:
+            if exc.code == "container_not_found":
+                return False
+            raise
+        return True
+
+    def pull_image(self, name: str, tag: str, timeout: float = 170.0) -> None:
+        """`docker pull name:tag` (a tag, or a digest such as sha256:...); waits for the end."""
+        response = self._request(
+            "POST", "/images/create", params={"fromImage": name, "tag": tag}, timeout=timeout
+        )
+        for line in response.text.splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict) and item.get("error"):
+                raise DockerError("image_pull_failed", 502, str(item["error"])[:300])
+
+    def volume_exists(self, name: str) -> bool:
+        try:
+            self._request("GET", f"/volumes/{name}")
+        except DockerError as exc:
+            if exc.code == "container_not_found":
+                return False
+            raise
+        return True
+
+    def create_volume(self, name: str, labels: dict[str, str]) -> None:
+        self._request("POST", "/volumes/create", json={"Name": name, "Labels": labels})
+
+    def remove_volume(self, name: str) -> None:
+        try:
+            self._request("DELETE", f"/volumes/{name}")
+        except DockerError as exc:
+            if exc.code != "container_not_found":
+                raise
+
+    def put_archive(self, ref: str, path: str, tar: bytes) -> None:
+        """Unpack a tar archive into a directory of a container (running or not)."""
+        self._request(
+            "PUT",
+            f"/containers/{ref}/archive",
+            params={"path": path},
+            content=tar,
+            headers={"Content-Type": "application/x-tar"},
+        )
+
 
 # --- parsing ---
 

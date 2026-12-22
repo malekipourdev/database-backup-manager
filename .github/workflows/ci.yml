@@ -26,7 +26,7 @@ jobs:
         run: uv run pytest -m integration
 
   migrations:
-    # Constitution Principle V: the internal DB must work on PostgreSQL and MySQL by URL only.
+    # The internal DB must work on PostgreSQL and MySQL by URL only.
     runs-on: ubuntu-latest
     strategy:
       matrix:

@@ -43,9 +43,11 @@
       "bots": "bot bale telegram chat admins link code",
       "account": "two-step 2FA google authenticator password recovery",
       "webservers": "nginx apache apache2 httpd domains sites virtual host vhost ssl https",
-      "api": "api key token webhook integration swagger openapi rest developer"
+      "api": "api key token webhook integration swagger openapi rest developer",
+      "s3": "s3 object storage bucket garage minio files backup space"
     },
-    "api": "External API"
+    "api": "External API",
+    "s3": "S3 storage"
   },
   "language": {
     "label": "Language",
@@ -208,7 +210,30 @@
     "folder_not_found": "This folder no longer exists.",
     "api_key_not_found": "API key not found.",
     "webhook_not_found": "Webhook not found.",
-    "delivery_not_found": "Delivery not found."
+    "delivery_not_found": "Delivery not found.",
+    "s3_local_agent_off": "S3 needs the agent, and the panel's own agent is not running. See the steps on this page.",
+    "s3_exists": "This server already has an S3 space.",
+    "s3_not_installed": "This server has no S3 space to do that on.",
+    "s3_running": "The S3 service is still installed. Remove it first; its data is kept until you delete it.",
+    "confirmation_mismatch": "The name you typed does not match; nothing was deleted.",
+    "server_has_s3": "This server has an S3 space (or its data). Remove it and delete its data first.",
+    "image_pull_failed": "The S3 image could not be downloaded: {{name}}",
+    "s3_unhealthy": "The S3 service started but did not become healthy.",
+    "s3_exited": "The S3 service stopped while starting. Check the logs of the server.",
+    "s3_admin_error": "The S3 service refused a setup request.",
+    "s3_unreachable": "The S3 service did not answer.",
+    "invalid_s3_secret": "The generated credentials were refused by the agent.",
+    "s3_not_running": "The S3 service is not running. Start it first.",
+    "s3_conflict": "The S3 service refused: {{name}}",
+    "s3_invalid": "The S3 service refused the request: {{name}}",
+    "s3_not_found": "The S3 service does not have that bucket or key.",
+    "invalid_bucket_name": "A bucket name has 3–63 characters: lowercase letters, digits, dots and hyphens.",
+    "invalid_key_name": "A key name has 1–64 letters, digits, spaces, dots, hyphens or underscores.",
+    "s3_domain_exists": "This space already has a domain. Remove it first.",
+    "s3_domain_set": "A domain still points at this space. Remove the domain first.",
+    "s3_needs_reinstall": "Remove the S3 service and install it again (data is kept) so it can be served on a domain.",
+    "s3_no_domain": "This space has no domain.",
+    "config_test_failed": "The web server refused the new site; nothing was changed."
   },
   "validation": {
     "required": "This field is required.",
@@ -1912,6 +1937,189 @@
       "pick": "Pick servers",
       "local": "this panel's server",
       "none": "No servers"
+    }
+  },
+  "s3": {
+    "title": "S3 storage",
+    "subtitle": "Your own S3-compatible storage on this server, managed by its agent.",
+    "space": "S3 space",
+    "loadFailed": "The S3 space could not be loaded",
+    "readOnly": "Read-only mode is on for this server: S3 cannot be changed (status and logs still work).",
+    "state": {
+      "none": "Not installed",
+      "installing": "Installing",
+      "running": "Running",
+      "stopped": "Stopped",
+      "unhealthy": "Not healthy",
+      "failed": "Failed",
+      "removed": "Removed (data kept)"
+    },
+    "facts": {
+      "version": "Version",
+      "uptime": "Uptime",
+      "installed": "Installed",
+      "server": "Server"
+    },
+    "reach": {
+      "local": "Reachable only by the panel's agent: no port is opened on this machine.",
+      "remote": "Listens only on this server's loopback interface: it is not reachable from the internet or the network."
+    },
+    "backupWarning": "Keeping backups on the same server as the database does not protect you if you lose that server.",
+    "install": {
+      "title": "Install an S3 space",
+      "intro": "The panel creates the credentials, asks this server's agent to start the S3 service (Garage) and shows it here when it is healthy. The first install downloads the image, which can take a minute."
+    },
+    "failed": {
+      "title": "The installation failed"
+    },
+    "removed": {
+      "title": "The S3 service was removed; its data is kept",
+      "body": "Install it again to use the same data, or delete the data for good."
+    },
+    "actions": {
+      "install": "Install",
+      "installAgain": "Install again",
+      "retry": "Try again",
+      "dismiss": "Dismiss",
+      "start": "Start",
+      "stop": "Stop",
+      "remove": "Remove",
+      "deleteData": "Delete data"
+    },
+    "done": {
+      "install": "The S3 space is installed.",
+      "start": "The S3 space is started.",
+      "stop": "The S3 space is stopped.",
+      "remove": "The S3 service is removed; its data is kept.",
+      "deleteData": "The data is deleted."
+    },
+    "confirm": {
+      "removeTitle": "Remove the S3 service?",
+      "removeBody": "The service is taken away from this server. Its data is kept, and you can install it again.",
+      "deleteTitle": "Delete the S3 data?",
+      "deleteBody": "All buckets and files of the S3 space on {{name}} are deleted for good. This cannot be undone.",
+      "typeName": "Type {{name}} to confirm"
+    },
+    "logs": {
+      "title": "Logs",
+      "empty": "No log lines yet."
+    },
+    "agent": {
+      "s3_local_agent_off": {
+        "title": "The agent is off",
+        "body": "S3 is run by the agent, and the panel's own agent is not running. Turn it on:"
+      },
+      "agent_outdated": {
+        "title": "The agent is outdated",
+        "body": "This server's agent is too old to manage S3. Update it on that server; the rest of the server keeps working and its token does not change:"
+      },
+      "other": {
+        "title": "The agent cannot be reached",
+        "body": "{{error}}"
+      },
+      "lastKnown": "Showing the last known state, from {{time}}."
+    },
+    "tabs": {
+      "space": "Space",
+      "buckets": "Buckets",
+      "keys": "Access keys",
+      "domain": "Domain"
+    },
+    "needsRunning": "Install the S3 space and make sure it is running to manage buckets and keys.",
+    "levels": {
+      "none": "No access",
+      "read": "Read only",
+      "write": "Read & write",
+      "owner": "Owner (full control)"
+    },
+    "buckets": {
+      "intro": "A bucket holds the files of one project. Give each project its own access key and let it use only its own bucket.",
+      "new": "New bucket",
+      "newTitle": "New bucket",
+      "create": "Create",
+      "name": "Name",
+      "nameHint": "3–63 characters: lowercase letters, digits, dots and hyphens.",
+      "maxSize": "Size limit (GB)",
+      "maxObjects": "Object limit",
+      "emptyNoLimit": "Empty: no limit",
+      "created": "The bucket is created.",
+      "empty": "No buckets yet.",
+      "usage": "Used",
+      "usageValue": "{{size}} · {{n}} objects",
+      "limits": "Limits",
+      "noLimit": "No limit",
+      "objectsLimit": "{{n}} objects",
+      "limitsTitle": "Limits of {{name}}",
+      "limitsSaved": "The limits are saved.",
+      "keys": "Keys",
+      "access": "Access",
+      "accessTitle": "Who may use {{name}}",
+      "accessHint": "A change applies at once.",
+      "accessFor": "Access of {{name}}",
+      "noKeys": "There are no access keys yet. Create one in the Access keys tab.",
+      "deleteTitle": "Delete the bucket?",
+      "deleteBody": "{{name}} is deleted for good. Only an empty bucket can be deleted.",
+      "typeName": "Type {{name}} to confirm",
+      "deleted": "The bucket is deleted."
+    },
+    "keys": {
+      "intro": "A key is what a project uses to sign in to S3. Its secret is shown only once, when you create it.",
+      "new": "New key",
+      "newTitle": "New access key",
+      "create": "Create",
+      "name": "Name",
+      "nameHint": "For example the project's name.",
+      "empty": "No access keys yet.",
+      "buckets": "Buckets",
+      "noBuckets": "None",
+      "accessKey": "Access key ID",
+      "secretKey": "Secret key",
+      "endpoint": "Endpoint",
+      "region": "Region",
+      "createdTitle": "Key {{name}} is created",
+      "secretOnce": "Copy the secret key now. The panel does not keep it and cannot show it again.",
+      "reachLocal": "This address works from containers on the panel's own network. For other servers, set up a domain with HTTPS in the Domain tab.",
+      "reachRemote": "This address works only on this server. For other servers, set up a domain with HTTPS in the Domain tab.",
+      "pathStyle": "Use path-style addressing (https://endpoint/bucket/file).",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyEnv": "Copy as environment variables",
+      "done": "Done",
+      "deleteTitle": "Delete the key?",
+      "deleteBody": "{{name}} stops working at once. Projects that use it lose their access.",
+      "deleted": "The key is deleted.",
+      "reachPublic": "This address works from any server over HTTPS.",
+      "reachPlain": "This domain has no certificate yet: do not use it until the Domain tab shows HTTPS."
+    },
+    "domain": {
+      "title": "Reach the space from other servers",
+      "intro": "Serve the space on a domain with HTTPS through this server's web server. Projects on any server can then use it with their own access key.",
+      "domain": "Domain",
+      "domainHint": "For example s3.example.com. Use a name that is only for S3.",
+      "webServer": "Web server",
+      "dns": "Before you continue: the domain's DNS record must already point to this server, and ports 80 and 443 must be open to the internet (needed for the certificate).",
+      "setUp": "Set up the domain",
+      "created": "The domain is set up (HTTP). Now get its certificate.",
+      "noWebServer": "No nginx or Apache was found on this server. Install one first; see",
+      "needsReinstall": "This space was installed before domains were supported, so it is not published for the web server. Remove it and install it again from the Space tab: your data and keys are kept.",
+      "https": "HTTPS",
+      "httpOnly": "HTTP only",
+      "served": "Served by {{kind}} on this server.",
+      "httpWarning": "Over HTTP the keys and files travel unencrypted. Get the certificate before any project uses this address.",
+      "certIntro": "The certificate for {{domain}} comes from Let's Encrypt and renews by itself.",
+      "email": "Email for certificate notices",
+      "emailHint": "Optional.",
+      "getCert": "Get the HTTPS certificate",
+      "cert": {
+        "success": "The certificate is installed",
+        "failed": "The certificate could not be issued"
+      },
+      "ready": "Ready. Projects on any server use {{endpoint}} with their own key (path-style, region garage).",
+      "exposed": "The S3 service is now reachable from the internet at this domain. Only requests signed with a valid access key are served; the admin interface is never exposed.",
+      "remove": "Remove the domain",
+      "removeTitle": "Stop serving the space on this domain?",
+      "removeBody": "{{domain}} stops working at once and projects that use it lose access. The site file is kept but switched off; the space and its data are untouched.",
+      "removed": "The domain is removed."
     }
   }
 }

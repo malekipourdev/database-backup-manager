@@ -19,7 +19,7 @@ export default tseslint.config(
     rules: reactHooks.configs.recommended.rules,
   },
   {
-    // All user-visible text must come from translation files (Constitution VIII).
+    // All user-visible text must come from translation files.
     files: ["src/**/*.tsx"],
     plugins: { i18next },
     rules: {
