@@ -83,7 +83,9 @@ function AgentProblem({ space }: { space: S3Space }) {
         )}
         {code === "agent_outdated" && (
           <Code block dir="ltr">
-            {`git pull\ndocker compose -f docker-compose.agent.yml --env-file .env.agent up -d --build`}
+            {space.is_local
+              ? `git pull\ndocker compose --profile containers up -d --build`
+              : `git pull\ndocker compose -f docker-compose.agent.yml --env-file .env.agent up -d --build`}
           </Code>
         )}
         {space.state !== "none" && space.last_seen_at && (
