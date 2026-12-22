@@ -1,5 +1,7 @@
 import type { Icon } from "@phosphor-icons/react";
 
+import { type Me, hasLevel } from "./api/auth";
+
 import {
   Archive,
   Bell,
@@ -16,6 +18,7 @@ import {
   RocketLaunch,
   ShieldCheck,
   SquaresFour,
+  UsersThree,
 } from "./components/Icons";
 
 export interface NavItem {
@@ -27,6 +30,8 @@ export interface NavItem {
   scoped?: boolean;
   /** Extra words the "Go to" search matches (i18n key). */
   keywords?: string;
+  /** The panel area the page belongs to (see mbp.permissions): needs at least read on it. */
+  area?: string;
   /** Not listed in the menu (reached another way); still titled and found by "Go to". */
   hidden?: boolean;
 }
@@ -49,36 +54,57 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "nav.groups.infra",
     items: [
       // Opened from the current-server card ("Manage all servers").
-      { to: "/servers", label: "nav.servers", icon: HardDrives, hidden: true },
+      { to: "/servers", label: "nav.servers", icon: HardDrives, hidden: true, area: "servers" },
       {
         to: "/webservers",
         label: "nav.webservers",
         icon: Globe,
+        area: "webservers",
         scoped: true,
         keywords: "nav.keywords.webservers",
       },
-      { to: "/s3", label: "nav.s3", icon: Cloud, scoped: true, keywords: "nav.keywords.s3" },
+      {
+        to: "/s3",
+        label: "nav.s3",
+        icon: Cloud,
+        area: "s3",
+        scoped: true,
+        keywords: "nav.keywords.s3",
+      },
     ],
   },
   {
     id: "apps",
     label: "nav.groups.apps",
     items: [
-      { to: "/projects", label: "nav.projects", icon: RocketLaunch, scoped: true },
-      { to: "/containers", label: "nav.containers", icon: Cube, scoped: true },
+      {
+        to: "/projects",
+        label: "nav.projects",
+        icon: RocketLaunch,
+        area: "projects",
+        scoped: true,
+      },
+      { to: "/containers", label: "nav.containers", icon: Cube, area: "containers", scoped: true },
     ],
   },
   {
     id: "data",
     label: "nav.groups.data",
     items: [
-      { to: "/instances", label: "nav.instances", icon: Database, scoped: true },
-      { to: "/backups", label: "nav.backups", icon: Archive, scoped: true },
-      { to: "/schedules", label: "nav.schedules", icon: ClockCountdown, scoped: true },
+      { to: "/instances", label: "nav.instances", icon: Database, area: "instances", scoped: true },
+      { to: "/backups", label: "nav.backups", icon: Archive, area: "backups", scoped: true },
+      {
+        to: "/schedules",
+        label: "nav.schedules",
+        icon: ClockCountdown,
+        area: "schedules",
+        scoped: true,
+      },
       {
         to: "/settings/backups",
         label: "nav.settings",
         icon: GearSix,
+        area: "backup-settings",
         keywords: "nav.keywords.settings",
       },
     ],
@@ -87,8 +113,8 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "alerts",
     label: "nav.groups.alerts",
     items: [
-      { to: "/notifications", label: "nav.notifications", icon: Bell },
-      { to: "/bots", label: "nav.bots", icon: Robot, keywords: "nav.keywords.bots" },
+      { to: "/notifications", label: "nav.notifications", icon: Bell, area: "notifications" },
+      { to: "/bots", label: "nav.bots", icon: Robot, area: "bots", keywords: "nav.keywords.bots" },
     ],
   },
   {
@@ -96,11 +122,29 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "nav.groups.system",
     items: [
       { to: "/account", label: "nav.account", icon: ShieldCheck, keywords: "nav.keywords.account" },
-      { to: "/api-access", label: "nav.api", icon: Code, keywords: "nav.keywords.api" },
+      {
+        to: "/api-access",
+        label: "nav.api",
+        icon: Code,
+        area: "api-access",
+        keywords: "nav.keywords.api",
+      },
+      {
+        to: "/users",
+        label: "nav.users",
+        icon: UsersThree,
+        area: "users",
+        keywords: "nav.keywords.users",
+      },
       { to: "/help", label: "nav.help", icon: Question },
     ],
   },
 ];
+
+/** Whether the user may open the item's page (the server decides; this only hides it). */
+export function canOpen(item: NavItem, me: Me | null | undefined): boolean {
+  return !item.area || hasLevel(me, item.area);
+}
 
 export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);
 

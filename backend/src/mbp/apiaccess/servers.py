@@ -21,9 +21,17 @@ from sqlalchemy.orm import Session
 from mbp.api.errors import ApiError
 from mbp.api.scope import ServerScope, key_servers, restriction
 from mbp.apiaccess import scopes
-from mbp.apiaccess.keys import require_api_key
 from mbp.db import get_db
-from mbp.models import ApiKey, BackupRun, BackupSchedule, DbInstance, Deployment, Project, WebCheck
+from mbp.models import (
+    AdminAccount,
+    ApiKey,
+    BackupRun,
+    BackupSchedule,
+    DbInstance,
+    Deployment,
+    Project,
+    WebCheck,
+)
 
 # Areas a limited key cannot use at all: they hold the whole panel's alert routing.
 HIDDEN_AREAS = frozenset({"notifications", "bots", "webhooks"})
@@ -98,11 +106,12 @@ CHECKED_PARAMS: dict[str, str] = {
 
 def enforce_servers(
     request: Request,
-    _: ApiKey = Depends(require_api_key),
     db: Session = Depends(get_db),
     scope: ServerScope | None = Depends(restriction),
 ) -> None:
-    """Refuses what a key limited to some servers may not reach (a no-op for other keys)."""
+    """Refuses what a key or a user limited to some servers may not reach (a no-op otherwise).
+
+    The request must be authenticated first (the session, or the API key): it sets the limit."""
     if scope is None:
         return
     route = request.scope.get("route")
@@ -124,9 +133,13 @@ def enforce_servers(
 
 
 def add_created_server(request: Request, db: Session, server_id: int) -> None:
-    """A server added with a limited key joins the key's servers."""
+    """A server added with a limited key, or by a limited user, joins their servers."""
     key: ApiKey | None = getattr(request.state, "api_key", None)
-    if key is None or key.server_ids is None or key_servers(request) is None:
+    user: AdminAccount | None = getattr(request.state, "user", None)
+    if key_servers(request) is None:
         return
-    key.server_ids = sorted({*key.server_ids, server_id})
+    if key is not None and key.server_ids is not None:
+        key.server_ids = sorted({*key.server_ids, server_id})
+    if user is not None and user.server_ids is not None:
+        user.server_ids = sorted({*user.server_ids, server_id})
     db.commit()

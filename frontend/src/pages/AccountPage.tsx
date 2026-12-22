@@ -23,6 +23,7 @@ import { useTranslation } from "react-i18next";
 
 import {
   type TwoFactorSetup,
+  useChangePassword,
   useDisableTwoFactor,
   useEnableTwoFactor,
   useMe,
@@ -333,6 +334,80 @@ function ConfirmWithCode(props: {
   );
 }
 
+/** Your own password: the current one confirms it; your other sign-ins end. */
+function PasswordCard() {
+  const { t } = useTranslation();
+  const change = useChangePassword();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [again, setAgain] = useState("");
+  const mismatch = again !== "" && again !== next;
+  const tooShort = next !== "" && next.length < 10;
+  return (
+    <Paper withBorder p="lg" maw={720}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          change.mutate(
+            { current_password: current, new_password: next },
+            {
+              onSuccess: () => {
+                notifications.show({ color: "green", message: t("account.password.done") });
+                setCurrent("");
+                setNext("");
+                setAgain("");
+              },
+            },
+          );
+        }}
+      >
+        <Stack gap="sm">
+          <Title order={4}>{t("account.password.title")}</Title>
+          <Text size="sm" c="var(--color-neutral-400)">
+            {t("account.password.hint")}
+          </Text>
+          <PasswordInput
+            label={t("account.password.current")}
+            value={current}
+            onChange={(e) => setCurrent(e.currentTarget.value)}
+            error={fieldError(t, change.error, "current_password")}
+            autoComplete="current-password"
+          />
+          <PasswordInput
+            label={t("account.password.new")}
+            description={t("account.password.rule")}
+            value={next}
+            onChange={(e) => setNext(e.currentTarget.value)}
+            error={tooShort ? t("account.password.rule") : undefined}
+            autoComplete="new-password"
+          />
+          <PasswordInput
+            label={t("account.password.again")}
+            value={again}
+            onChange={(e) => setAgain(e.currentTarget.value)}
+            error={mismatch ? t("account.password.mismatch") : undefined}
+            autoComplete="new-password"
+          />
+          {change.isError && !(change.error instanceof ApiError && change.error.fields) && (
+            <Alert color="red" variant="light">
+              {errorMessage(t, change.error)}
+            </Alert>
+          )}
+          <Group justify="flex-end">
+            <Button
+              type="submit"
+              loading={change.isPending}
+              disabled={!current || next.length < 10 || next !== again}
+            >
+              {t("account.password.change")}
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Paper>
+  );
+}
+
 export function AccountPage() {
   const { t, i18n } = useTranslation();
   const me = useMe();
@@ -404,6 +479,8 @@ export function AccountPage() {
           </Stack>
         )}
       </Paper>
+
+      <PasswordCard />
 
       <Modal
         opened={dialog !== null}

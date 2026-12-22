@@ -41,6 +41,7 @@ const PAGES = [
   /^\/settings\/backups$/,
   /^\/account$/,
   /^\/api-access$/,
+  /^\/users$/,
 ];
 
 function structure(guide: HelpCategory[]) {

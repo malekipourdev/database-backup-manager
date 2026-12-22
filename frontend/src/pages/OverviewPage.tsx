@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
+import { useCan } from "../api/auth";
 import { useRunHistory } from "../api/backups";
 import { errorMessage } from "../api/client";
 import { useContainers, useServerInfo } from "../api/containers";
@@ -81,12 +82,22 @@ export function OverviewPage() {
   const { server, id: serverId } = useCurrentServer();
   // Fixed while the page is open, so the query (and its cache key) stays the same.
   const [since] = useState(() => new Date(Date.now() - DAY_MS).toISOString());
-  const lastDay = useRunHistory({ server: serverId, from: since, page: 1, pageSize: 200 });
-  const recent = useRunHistory({ server: serverId, page: 1, pageSize: 6 });
-  const info = useServerInfo(serverId, Boolean(server?.paired));
-  const containers = useContainers(serverId, Boolean(server?.paired));
-  const projects = useProjects();
-  const instances = useInstances();
+  // What the user's rights do not cover is not asked for (nor shown).
+  const canBackups = useCan("backups");
+  const canContainers = useCan("containers");
+  const canProjects = useCan("projects");
+  const canInstances = useCan("instances");
+  const canAddDatabase = useCan("instances", "write");
+  const canAddProject = useCan("projects", "write");
+  const lastDay = useRunHistory(
+    { server: serverId, from: since, page: 1, pageSize: 200 },
+    canBackups,
+  );
+  const recent = useRunHistory({ server: serverId, page: 1, pageSize: 6 }, canBackups);
+  const info = useServerInfo(serverId, Boolean(server?.paired) && canContainers);
+  const containers = useContainers(serverId, Boolean(server?.paired) && canContainers);
+  const projects = useProjects(canProjects);
+  const instances = useInstances({ enabled: canInstances });
 
   const n = (value: number) => formatNumber(value, lang);
   const runs = lastDay.data?.items ?? [];
@@ -158,7 +169,10 @@ export function OverviewPage() {
       });
     }
   }
-  const checking = lastDay.isPending || projects.isPending || instances.isPending;
+  const checking =
+    (canBackups && lastDay.isPending) ||
+    (canProjects && projects.isPending) ||
+    (canInstances && instances.isPending);
 
   const deploys = (projects.data ?? [])
     .filter((p) => p.last_deployment)
@@ -174,21 +188,25 @@ export function OverviewPage() {
         subtitle={t("overview.subtitle")}
         actions={
           <>
-            <Button
-              component={Link}
-              to="/instances/new"
-              leftSection={<Plus size={16} aria-hidden />}
-            >
-              {t("overview.addDatabase")}
-            </Button>
-            <Button
-              component={Link}
-              to="/projects/new"
-              variant="subtle"
-              leftSection={<Plus size={16} aria-hidden />}
-            >
-              {t("overview.addProject")}
-            </Button>
+            {canAddDatabase && (
+              <Button
+                component={Link}
+                to="/instances/new"
+                leftSection={<Plus size={16} aria-hidden />}
+              >
+                {t("overview.addDatabase")}
+              </Button>
+            )}
+            {canAddProject && (
+              <Button
+                component={Link}
+                to="/projects/new"
+                variant="subtle"
+                leftSection={<Plus size={16} aria-hidden />}
+              >
+                {t("overview.addProject")}
+              </Button>
+            )}
           </>
         }
       />
@@ -219,52 +237,61 @@ export function OverviewPage() {
                   : t("common.notAvailable")
           }
         />
-        <Tile
-          to="/backups"
-          testId="tile-backups"
-          icon={<Archive size={15} aria-hidden />}
-          label={t("overview.backups")}
-          value={lastDay.data ? n(count("success")) : "…"}
-          note={t("overview.backupsNote", {
-            failed: n(failedRuns),
-            running: n(count("running", "queued")),
-          })}
-        />
-        <Tile
-          to="/containers"
-          testId="tile-containers"
-          icon={<Cube size={15} aria-hidden />}
-          label={t("overview.containers")}
-          value={
-            containers.data
-              ? t("overview.containersValue", { running: n(running), total: n(list.length) })
-              : containers.isError
-                ? t("overview.unavailable")
-                : "…"
-          }
-          note={
-            problems.length
-              ? t("overview.containersProblems", { count: problems.length, n: n(problems.length) })
-              : containers.data
-                ? t("overview.containersOk")
-                : t("overview.containersHint")
-          }
-        />
-        <Tile
-          to="/projects"
-          testId="tile-projects"
-          icon={<RocketLaunch size={15} aria-hidden />}
-          label={t("overview.projects")}
-          value={projects.data ? n(projects.data.length) : "…"}
-          note={
-            failedDeploys.length
-              ? t("overview.projectsFailed", {
-                  count: failedDeploys.length,
-                  n: n(failedDeploys.length),
-                })
-              : t("overview.projectsNote", { n: n(instances.data?.length ?? 0) })
-          }
-        />
+        {canBackups && (
+          <Tile
+            to="/backups"
+            testId="tile-backups"
+            icon={<Archive size={15} aria-hidden />}
+            label={t("overview.backups")}
+            value={lastDay.data ? n(count("success")) : "…"}
+            note={t("overview.backupsNote", {
+              failed: n(failedRuns),
+              running: n(count("running", "queued")),
+            })}
+          />
+        )}
+        {canContainers && (
+          <Tile
+            to="/containers"
+            testId="tile-containers"
+            icon={<Cube size={15} aria-hidden />}
+            label={t("overview.containers")}
+            value={
+              containers.data
+                ? t("overview.containersValue", { running: n(running), total: n(list.length) })
+                : containers.isError
+                  ? t("overview.unavailable")
+                  : "…"
+            }
+            note={
+              problems.length
+                ? t("overview.containersProblems", {
+                    count: problems.length,
+                    n: n(problems.length),
+                  })
+                : containers.data
+                  ? t("overview.containersOk")
+                  : t("overview.containersHint")
+            }
+          />
+        )}
+        {canProjects && (
+          <Tile
+            to="/projects"
+            testId="tile-projects"
+            icon={<RocketLaunch size={15} aria-hidden />}
+            label={t("overview.projects")}
+            value={projects.data ? n(projects.data.length) : "…"}
+            note={
+              failedDeploys.length
+                ? t("overview.projectsFailed", {
+                    count: failedDeploys.length,
+                    n: n(failedDeploys.length),
+                  })
+                : t("overview.projectsNote", { n: n(instances.data?.length ?? 0) })
+            }
+          />
+        )}
       </SimpleGrid>
 
       <Section id="overview-attention" title={t("overview.attention.title")}>
@@ -288,77 +315,81 @@ export function OverviewPage() {
       </Section>
 
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing={12}>
-        <Section
-          id="overview-backups"
-          title={t("overview.recentBackups")}
-          action={
-            <Button component={Link} to="/backups" variant="subtle" size="compact-sm">
-              {t("overview.viewAll")}
-            </Button>
-          }
-        >
-          {recent.isError && <Alert color="red">{errorMessage(t, recent.error)}</Alert>}
-          {recent.data && recent.data.items.length === 0 && (
-            <Text size="sm" c="dimmed">
-              {t("overview.noBackups")}
-            </Text>
-          )}
-          {recent.data && recent.data.items.length > 0 && (
-            <ul className="cl-activity">
-              {recent.data.items.map((run) => (
-                <li key={run.id}>
-                  <Database size={16} aria-hidden />
-                  <span className="cl-activity-main">
-                    <span className="cl-truncate">{run.database_name}</span>
-                    <span className="cl-activity-meta">
-                      {run.instance_name} · {formatDateTime(run.requested_at, lang)}
-                      {run.file_size !== null && ` · ${formatBytes(run.file_size, t, lang)}`}
+        {canBackups && (
+          <Section
+            id="overview-backups"
+            title={t("overview.recentBackups")}
+            action={
+              <Button component={Link} to="/backups" variant="subtle" size="compact-sm">
+                {t("overview.viewAll")}
+              </Button>
+            }
+          >
+            {recent.isError && <Alert color="red">{errorMessage(t, recent.error)}</Alert>}
+            {recent.data && recent.data.items.length === 0 && (
+              <Text size="sm" c="dimmed">
+                {t("overview.noBackups")}
+              </Text>
+            )}
+            {recent.data && recent.data.items.length > 0 && (
+              <ul className="cl-activity">
+                {recent.data.items.map((run) => (
+                  <li key={run.id}>
+                    <Database size={16} aria-hidden />
+                    <span className="cl-activity-main">
+                      <span className="cl-truncate">{run.database_name}</span>
+                      <span className="cl-activity-meta">
+                        {run.instance_name} · {formatDateTime(run.requested_at, lang)}
+                        {run.file_size !== null && ` · ${formatBytes(run.file_size, t, lang)}`}
+                      </span>
                     </span>
-                  </span>
-                  <RunStatusBadge status={run.status} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
+                    <RunStatusBadge status={run.status} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        )}
 
-        <Section
-          id="overview-deploys"
-          title={t("overview.recentDeploys")}
-          action={
-            <Button component={Link} to="/projects" variant="subtle" size="compact-sm">
-              {t("overview.viewAll")}
-            </Button>
-          }
-        >
-          {projects.isError && <Alert color="red">{errorMessage(t, projects.error)}</Alert>}
-          {projects.data && deploys.length === 0 && (
-            <Text size="sm" c="dimmed">
-              {t("overview.noDeploys")}
-            </Text>
-          )}
-          {deploys.length > 0 && (
-            <ul className="cl-activity">
-              {deploys.map((p) => (
-                <li key={p.id}>
-                  <RocketLaunch size={16} aria-hidden />
-                  <span className="cl-activity-main">
-                    <Link to={`/projects/${p.id}`} className="cl-truncate">
-                      {p.name}
-                    </Link>
-                    <span className="cl-activity-meta">
-                      <span dir="ltr">
-                        {p.last_deployment!.commit_sha?.slice(0, 8) ?? p.last_deployment!.ref}
-                      </span>{" "}
-                      · {formatDateTime(p.last_deployment!.requested_at, lang)}
+        {canProjects && (
+          <Section
+            id="overview-deploys"
+            title={t("overview.recentDeploys")}
+            action={
+              <Button component={Link} to="/projects" variant="subtle" size="compact-sm">
+                {t("overview.viewAll")}
+              </Button>
+            }
+          >
+            {projects.isError && <Alert color="red">{errorMessage(t, projects.error)}</Alert>}
+            {projects.data && deploys.length === 0 && (
+              <Text size="sm" c="dimmed">
+                {t("overview.noDeploys")}
+              </Text>
+            )}
+            {deploys.length > 0 && (
+              <ul className="cl-activity">
+                {deploys.map((p) => (
+                  <li key={p.id}>
+                    <RocketLaunch size={16} aria-hidden />
+                    <span className="cl-activity-main">
+                      <Link to={`/projects/${p.id}`} className="cl-truncate">
+                        {p.name}
+                      </Link>
+                      <span className="cl-activity-meta">
+                        <span dir="ltr">
+                          {p.last_deployment!.commit_sha?.slice(0, 8) ?? p.last_deployment!.ref}
+                        </span>{" "}
+                        · {formatDateTime(p.last_deployment!.requested_at, lang)}
+                      </span>
                     </span>
-                  </span>
-                  <DeployStatusBadge d={p.last_deployment!} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
+                    <DeployStatusBadge d={p.last_deployment!} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        )}
       </SimpleGrid>
     </Stack>
   );

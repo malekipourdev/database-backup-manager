@@ -76,10 +76,14 @@ export const instanceKeys = {
 };
 
 /** The current server's databases, or every server's with `all`. */
-export function useInstances({ all = false }: { all?: boolean } = {}) {
+export function useInstances({
+  all = false,
+  enabled = true,
+}: { all?: boolean; enabled?: boolean } = {}) {
   const current = useCurrentServer().id;
   const server = all ? null : current;
   return useQuery({
+    enabled,
     queryKey: [...instanceKeys.all, "list", server] as const,
     queryFn: () =>
       apiFetch<Instance[]>(server === null ? "/instances" : `/instances?server=${server}`),

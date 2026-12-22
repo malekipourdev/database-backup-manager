@@ -18,6 +18,8 @@ and English.
   sent to Bale, Telegram and a signed webhook, with configurable rules and a history
 - **Bale and Telegram bots**: manage backups from a chat with inline buttons
 - **two-step sign-in** with Google Authenticator or any other TOTP app (optional)
+- **several users with their own permissions**: roles, chosen servers and a level (none / view /
+  change) per area of the panel, enforced on the server for the dashboard and the API
 - **containers** (optional): see the server's Docker containers, their usage and logs, start,
   stop and restart them from the panel or a bot, and get alerts when one goes down
 - **web servers** (optional): the nginx and Apache on each server: domains, status, reload,
@@ -936,7 +938,7 @@ Keeping backups on the same server as the database does not protect you if you l
 
 Everything the dashboard does is also an HTTP API for your own software, at `/api/v1`: the same
 endpoints as the dashboard's (so nothing is missing), authenticated with API keys instead of the
-session. Only signing in, two-step verification and the keys themselves are dashboard-only.
+session. Only signing in, two-step verification, users and the keys themselves are dashboard-only.
 
 - **Keys** (menu → System → External API): each has scopes (`<area>:read`, `<area>:write`,
   `backups:download`, or `*`), optional allowed addresses (CIDR), a per-minute rate limit and an
@@ -957,6 +959,41 @@ session. Only signing in, two-step verification and the keys themselves are dash
 
 Behind another proxy (e.g. nginx on the host with TLS), set `MBP_EXTRA_PROXY_HOPS=1` in `.env` so
 address limits see the caller's real address.
+
+## Users and permissions
+
+Besides the admin created at first start, an admin can add users (menu → System → Users) and decide
+what each may do. Everything is enforced on the server, for every route of the dashboard
+(`/api`) and of the [external API](#external-api) (`/api/v1`); hiding menu items is only a convenience.
+
+- **Roles** are presets: *Admin* (everything, including users and API access), *Operator*
+  (changes databases, backups, schedules, containers, projects, web servers and S3; only views
+  servers, storage and alerts), *Viewer* (views the chosen servers, changes nothing) and *Custom*.
+  A preset is copied onto the user when chosen, so changing presets later never changes anyone.
+- **Areas**: each area (OpenAPI tag: `servers`, `instances`, `backups`, `backup-settings`,
+  `schedules`, `storage`, `containers`, `projects`, `webservers`, `s3`, `notifications`, `bots`,
+  `webhooks`) has a level of *none*, *read* or *write* (write includes read). `users` and
+  `api-access` are admin-only. A route whose area is unknown is refused to everyone but admins, and
+  `tests/api/test_users.py` fails if a route is added without a rule.
+- **Servers**: all, or a chosen list. A user limited to some servers sees only those servers and
+  what is on them (lists, the server switcher, the overview and search); anything else answers
+  `404` as if it did not exist. Alerts, bots and webhooks belong to the whole panel, so they are
+  closed to such a user, and backup settings and remote storage are read-only for them. A
+  server they add joins their list.
+- **Refusals** answer `403` with `{"code": "permission_denied", "detail": "<area>:<read|write>"}`.
+  Downloading a backup file needs *write* on `backups` (a dump holds all of the data).
+- **Safety**: the last enabled admin can never be disabled, deleted or demoted, and nobody can
+  disable, delete or demote their own account. Every change to users needs the acting admin's
+  password. Passwords are Argon2id hashes, at least 10 characters; users change their own on
+  the Account page. Resetting a password signs the user out everywhere and lifts a login lockout;
+  *Turn off two-step verification* helps when they lost their phone. Disabling signs the user out
+  and stops their API keys; deleting removes the account and its keys.
+- **API keys** act as their creator and never reach more than that user's permissions and servers.
+  Only admins create keys. A bot's two-step code (for containers and deploys) is accepted only from
+  admins' accounts.
+- **Audit**: who created, changed, disabled or deleted a user, reset a password or turned off
+  two-step verification is recorded (never passwords) and listed on the Users page. Records
+  elsewhere (deploys, container and web actions, S3) name the real signed-in user.
 
 ## Two-step verification (Google Authenticator)
 
@@ -1085,8 +1122,8 @@ longer need them. Then remove the panel's folder.
 
 ## Security notes
 
-- Every page and API endpoint requires the admin to be signed in, except the login page (and its
-  two-step verification step) and `/api/health`.
+- Every page and API endpoint requires a signed-in user whose [permissions](#users-and-permissions)
+  cover it, except the login page (and its two-step verification step) and `/api/health`.
 - Optional two-step verification with an authenticator app (see
   [Two-step verification](#two-step-verification-google-authenticator)).
 - `docker.sock` is never given to the backend. Only the optional agent has it; see

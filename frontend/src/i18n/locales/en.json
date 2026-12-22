@@ -44,10 +44,12 @@
       "account": "two-step 2FA google authenticator password recovery",
       "webservers": "nginx apache apache2 httpd domains sites virtual host vhost ssl https",
       "api": "api key token webhook integration swagger openapi rest developer",
-      "s3": "s3 object storage bucket garage minio files backup space"
+      "s3": "s3 object storage bucket garage minio files backup space",
+      "users": "users accounts people team permissions roles access admin operator viewer"
     },
     "api": "External API",
-    "s3": "S3 storage"
+    "s3": "S3 storage",
+    "users": "Users"
   },
   "language": {
     "label": "Language",
@@ -243,7 +245,14 @@
     "invalid_object_key": "That path is not valid.",
     "invalid_folder_name": "A folder name cannot be empty or contain a slash.",
     "upload_cancelled": "The upload was cancelled.",
-    "upload_too_large": "The web server in front of the panel refuses files this big."
+    "upload_too_large": "The web server in front of the panel refuses files this big.",
+    "permission_denied": "You do not have permission to do that.",
+    "user_not_found": "That user does not exist.",
+    "username_taken": "That username is already taken.",
+    "last_admin": "There must always be one admin who can sign in: this is the last one.",
+    "cannot_modify_self": "You cannot disable, delete or demote your own account; ask another admin.",
+    "user_disabled": "This user is disabled.",
+    "server_restricted": "Your account is limited to some servers and cannot do that."
   },
   "validation": {
     "required": "This field is required.",
@@ -879,7 +888,8 @@
     "searchPlaceholder": "Search pages and servers",
     "searchEmpty": "Nothing found",
     "switchTo": "Switch to server “{{name}}”",
-    "twoFactorOn": "Two-step verification is on"
+    "twoFactorOn": "Two-step verification is on",
+    "readOnlyNotice": "You can look at this page but not change anything on it."
   },
   "account": {
     "title": "Account security",
@@ -923,7 +933,18 @@
     "addDevice": "Add another device",
     "deviceHint": "Shows the current key again, so another phone or app shows the same codes. Codes already set up keep working. Confirm with your password and a current code.",
     "deviceCheck": "Check that the new device shows the same code as your other devices.",
-    "deviceDone": "Done"
+    "deviceDone": "Done",
+    "password": {
+      "title": "Password",
+      "hint": "Change the password you sign in with. Your other sign-ins end.",
+      "current": "Current password",
+      "new": "New password",
+      "again": "New password again",
+      "rule": "At least 10 characters.",
+      "mismatch": "The two passwords differ.",
+      "change": "Change password",
+      "done": "Password changed."
+    }
   },
   "containers": {
     "title": "Containers",
@@ -2175,6 +2196,174 @@
         "hour1": "1 hour",
         "day1": "1 day",
         "day7": "7 days"
+      }
+    }
+  },
+  "forbidden": {
+    "title": "No access",
+    "body": "Your account has no access to this page. Ask an admin to change your permissions.",
+    "back": "Back to the overview"
+  },
+  "users": {
+    "title": "Users",
+    "subtitle": "Who can sign in to the panel, and which servers and areas each one may use.",
+    "new": "New user",
+    "newTitle": "New user",
+    "editTitle": "Access of “{{name}}”",
+    "create": "Create user",
+    "tabs": {
+      "users": "Users",
+      "audit": "Activity"
+    },
+    "actions": "Actions",
+    "username": "Username",
+    "usernameHint": "Letters, digits or symbols, no spaces; stored in lower case.",
+    "password": "Password",
+    "passwordHint": "At least {{n}} characters; they can change it themselves later.",
+    "newPassword": "New password",
+    "adminPassword": "Your password",
+    "adminPasswordHint": "Confirms it is you making this change.",
+    "role": "Role",
+    "roles": {
+      "admin": "Admin",
+      "operator": "Operator",
+      "viewer": "Viewer",
+      "custom": "Custom"
+    },
+    "rolesHint": {
+      "admin": "Everything, including users and API access. Always on every server.",
+      "operator": "Works with databases, backups, containers, projects, web servers and S3; only reads servers, storage and alerts.",
+      "viewer": "Looks at everything of the chosen servers and changes nothing.",
+      "custom": "You choose the level for each area below."
+    },
+    "servers": "Servers",
+    "serversAllHint": "Every server, including servers added later.",
+    "serversSomeHint": "Only the chosen servers; others do not exist for this user. The panel-wide areas (alerts, bots, webhooks) stay closed to them.",
+    "access": "Areas",
+    "area": "Area",
+    "level": "Level",
+    "levels": {
+      "none": "None",
+      "read": "View",
+      "write": "Change"
+    },
+    "adminOnlyNote": "Managing users and API access is for admins only.",
+    "adminWarning": "An admin can do everything on every server, including creating users and API keys.",
+    "limited": {
+      "hidden": "Closed to users limited to some servers.",
+      "readOnly": "Can only be viewed by users limited to some servers."
+    },
+    "areas": {
+      "servers": {
+        "label": "Servers",
+        "hint": "The server list, adding servers, agents and their tokens"
+      },
+      "instances": {
+        "label": "Databases",
+        "hint": "Database servers, databases and what is backed up"
+      },
+      "backups": {
+        "label": "Backups",
+        "hint": "History, starting, deleting and downloading backups"
+      },
+      "backup-settings": {
+        "label": "Backup settings",
+        "hint": "Compression, encryption, file names"
+      },
+      "schedules": {
+        "label": "Schedules",
+        "hint": "Automatic backups"
+      },
+      "storage": {
+        "label": "Remote storage & retention",
+        "hint": "S3 storage of backups and retention rules"
+      },
+      "containers": {
+        "label": "Containers",
+        "hint": "Docker containers: logs, start, stop, restart"
+      },
+      "projects": {
+        "label": "Projects",
+        "hint": "Projects, deploys and project folders"
+      },
+      "webservers": {
+        "label": "Web servers",
+        "hint": "nginx/Apache sites, files, certificates, checks"
+      },
+      "s3": {
+        "label": "S3 storage",
+        "hint": "The managed S3 space: buckets, keys, files"
+      },
+      "notifications": {
+        "label": "Alerts",
+        "hint": "Alert rules and the alert log"
+      },
+      "bots": {
+        "label": "Bots",
+        "hint": "Bale and Telegram bots and their admins"
+      },
+      "webhooks": {
+        "label": "Webhooks",
+        "hint": "Addresses that receive events"
+      }
+    },
+    "you": "you",
+    "disabledBadge": "disabled",
+    "lastLogin": "Last sign-in",
+    "never": "Never",
+    "edit": "Edit access",
+    "resetPassword": "Reset password",
+    "resetTwoFactor": "Turn off two-step verification",
+    "disable": "Disable",
+    "enable": "Enable",
+    "delete": "Delete",
+    "saved": "Changes saved.",
+    "created": "User created.",
+    "resetTitle": "New password for “{{name}}”",
+    "resetBody": "Their current sign-ins end at once. Tell them the new password privately; they can change it on the Account page.",
+    "reset": "Set password",
+    "resetDone": "Password changed.",
+    "deleteTitle": "Delete “{{name}}”?",
+    "deleteBody": "Their account, sign-ins and API keys are removed. This cannot be undone.",
+    "deleteConfirm": "Delete",
+    "deleteDone": "User deleted.",
+    "twoFactorTitle": "Turn off two-step verification for “{{name}}”?",
+    "twoFactorBody": "For when they lost their phone. They can set it up again after signing in.",
+    "twoFactorConfirm": "Turn off",
+    "twoFactorDone": "Two-step verification turned off.",
+    "disableTitle": "Disable “{{name}}”?",
+    "disableBody": "They are signed out and cannot sign in until you enable the account again. Their API keys stop working.",
+    "disableConfirm": "Disable",
+    "disableDone": "User disabled.",
+    "enableTitle": "Enable “{{name}}”?",
+    "enableBody": "They can sign in again with their password.",
+    "enableConfirm": "Enable",
+    "enableDone": "User enabled.",
+    "validation": {
+      "wrong_password": "The password is wrong.",
+      "username_taken": "That username is already taken.",
+      "invalid_username": "No spaces or slashes, 1–64 characters.",
+      "string_too_short": "The password is too short.",
+      "unknown": "Unknown area or level.",
+      "server_not_found": "One of the servers does not exist."
+    },
+    "audit": {
+      "title": "Changes to users",
+      "empty": "Nothing yet.",
+      "when": "When",
+      "who": "By",
+      "what": "What",
+      "role": "role {{from}} → {{to}}",
+      "areas": "{{count}} areas changed",
+      "servers": "servers changed",
+      "actions": {
+        "user_created": "Created user {{target}}",
+        "user_updated": "Changed access of {{target}}",
+        "user_deleted": "Deleted user {{target}}",
+        "user_disabled": "Disabled {{target}}",
+        "user_enabled": "Enabled {{target}}",
+        "user_password_reset": "Reset the password of {{target}}",
+        "user_two_factor_reset": "Turned off two-step verification of {{target}}"
       }
     }
   }

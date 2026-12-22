@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from mbp.agent.docker import parse_time
@@ -36,6 +36,12 @@ CODE_TRIES = 3
 MAX_FAILURES = 5
 FAILURE_WINDOW_SECONDS = 15 * 60
 CODE_RE = re.compile(r"\d{6}")
+# Accounts whose two-step code confirms an action in a bot: enabled admins.
+_CODE_ACCOUNTS = and_(
+    AdminAccount.totp_enabled.is_(True),
+    AdminAccount.enabled.is_(True),
+    AdminAccount.role == "admin",
+)
 ICONS = {
     "running": "🟢",
     "exited": "⚪️",
@@ -448,9 +454,7 @@ class ContainerMenu:
         """A refusal screen when an action cannot be confirmed with a code, else None."""
         from mbp.bots.handler import Screen
 
-        has_2fa = db.scalar(
-            select(AdminAccount.id).where(AdminAccount.totp_enabled.is_(True)).limit(1)
-        )
+        has_2fa = db.scalar(select(AdminAccount.id).where(_CODE_ACCOUNTS).limit(1))
         if has_2fa is None:
             return Screen(t(ctx.lang, "need_2fa"), back)
         if self._blocked(ctx.admin_id):
@@ -477,11 +481,12 @@ class ContainerMenu:
             return self._pending.get(chat_id)
 
     def _verify_code(self, db: Session, code: str) -> AdminAccount | None:
-        """A fresh TOTP code of a panel account with two-step verification on."""
+        """A fresh TOTP code of an admin with two-step verification on (other users' codes
+        cannot confirm what a bot does: the bots act with an admin's rights)."""
         if not CODE_RE.fullmatch(code):
             return None
         now = self.clock().timestamp()
-        for account in db.scalars(select(AdminAccount).where(AdminAccount.totp_enabled.is_(True))):
+        for account in db.scalars(select(AdminAccount).where(_CODE_ACCOUNTS)):
             if not account.totp_secret_encrypted:
                 continue
             secret = crypto.decrypt(account.totp_secret_encrypted)

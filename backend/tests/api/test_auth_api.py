@@ -56,7 +56,12 @@ def test_me_requires_session(client, admin):
     login(client)
     response = client.get("/api/auth/me")
     assert response.status_code == 200
-    assert response.json() == {"username": ADMIN_USERNAME, "two_factor_enabled": False}
+    body = response.json()
+    assert body["username"] == ADMIN_USERNAME
+    assert body["two_factor_enabled"] is False
+    assert body["is_admin"] is True and body["role"] == "admin"
+    assert body["server_ids"] is None
+    assert set(body["permissions"].values()) == {"write"}
 
 
 def test_logout_ends_session(client, admin):

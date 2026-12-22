@@ -18,7 +18,7 @@ from mbp.apiaccess.service import get_api_settings
 from mbp.config import get_settings
 from mbp.db import get_db, utcnow
 from mbp.models import AdminAccount, ApiKey
-from mbp.security.sessions import require_session
+from mbp.security.sessions import require_session, user_servers
 
 KEY_PREFIX = "mbp_"
 # Characters of the secret shown in lists ("mbp_" and 8 more).
@@ -143,9 +143,13 @@ def require_api_key(request: Request, db: Session = Depends(get_db)) -> ApiKey:
     admin = db.get(AdminAccount, key.admin_id)
     if admin is None:
         raise _refuse(request, 401, "api_key_invalid")
+    if not admin.enabled:
+        raise _refuse(request, 403, "user_disabled")
     request.state.api_key = key
     request.state.api_admin = admin
-    request.state.api_servers = None if key.server_ids is None else frozenset(key.server_ids)
+    # The key never reaches more than the user it acts as: both limits apply.
+    limits = [set(v) for v in (key.server_ids, user_servers(admin)) if v is not None]
+    request.state.api_servers = frozenset(set.intersection(*limits)) if limits else None
     return key
 
 

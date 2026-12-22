@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, Boolean, Integer, String, Text
+from sqlalchemy import JSON, BigInteger, Boolean, Integer, String, Text, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mbp.db import Base, UTCDateTime, utcnow
@@ -25,6 +25,18 @@ class AdminAccount(Base):
     totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # SHA-256 hashes of unused one-time recovery codes.
     totp_recovery_hashes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # "admin" (everything), a preset ("operator", "viewer") or "custom"; see mbp.permissions.
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="admin", server_default="admin"
+    )
+    # A disabled user cannot sign in and its sessions and API keys stop working.
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    # Non-admins: {area: "read" | "write"}; an area not listed is out of reach. Admins: unused.
+    permissions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Non-admins: the servers they may use; null: every server.
+    server_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False

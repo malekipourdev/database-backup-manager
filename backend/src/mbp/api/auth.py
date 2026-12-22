@@ -1,12 +1,14 @@
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
+from mbp import permissions as perms
 from mbp.api.schemas import (
     CodeConfirm,
     LoginRequest,
     LoginResponse,
     Me,
     PasswordAndCode,
+    PasswordChange,
     PasswordConfirm,
     RecoveryCodes,
     SecondFactorRequest,
@@ -21,6 +23,7 @@ from mbp.security.sessions import (
     require_csrf,
     require_session,
     set_session_cookie,
+    user_servers,
 )
 from mbp.services.auth_service import AuthService
 from mbp.services.two_factor_service import TwoFactorService
@@ -62,7 +65,32 @@ def logout(request: Request, db: Session = Depends(get_db)) -> Response:
 
 @router.get("/auth/me", response_model=Me)
 def me(admin: AdminAccount = Depends(require_session)) -> Me:
-    return Me(username=admin.username, two_factor_enabled=admin.totp_enabled)
+    limited = user_servers(admin)
+    return Me(
+        username=admin.username,
+        two_factor_enabled=admin.totp_enabled,
+        role=admin.role,
+        is_admin=perms.is_admin(admin),
+        permissions=perms.effective(admin),
+        server_ids=None if limited is None else sorted(limited),
+    )
+
+
+@router.post("/auth/password", status_code=204)
+def change_password(
+    body: PasswordChange,
+    request: Request,
+    admin: AdminAccount = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Your own password; every other sign-in of yours ends."""
+    AuthService(db, get_settings()).change_password(
+        admin,
+        body.current_password.get_secret_value(),
+        body.new_password.get_secret_value(),
+        request.state.auth_session,
+    )
+    return Response(status_code=204)
 
 
 @router.get("/auth/2fa", response_model=TwoFactorStatus)

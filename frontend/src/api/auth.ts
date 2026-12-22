@@ -2,9 +2,36 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch, isApiError } from "./client";
 
+export type Level = "none" | "read" | "write";
+
 export interface Me {
   username: string;
   two_factor_enabled?: boolean;
+  role?: string;
+  is_admin?: boolean;
+  /** The level on every area, as the user really has it. Missing: not told (full access). */
+  permissions?: Record<string, Level>;
+  /** The servers the user may use; null or missing: every server. */
+  server_ids?: number[] | null;
+}
+
+/** Whether the user has at least `need` on an area. The server decides; this only hides. */
+export function hasLevel(me: Me | null | undefined, area: string, need: Level = "read"): boolean {
+  if (!me?.permissions) return true;
+  const have = me.permissions[area] ?? "none";
+  return have === "write" || (need === "read" && have === "read");
+}
+
+/** `useCan("projects")` reads, `useCan("projects", "write")` changes. */
+export function useCan(area: string, need: Level = "read"): boolean {
+  return hasLevel(useMe().data, area, need);
+}
+
+export function useChangePassword() {
+  return useMutation({
+    mutationFn: (body: { current_password: string; new_password: string }) =>
+      apiFetch<void>("/auth/password", { method: "POST", body }),
+  });
 }
 
 export interface LoginResponse {

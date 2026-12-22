@@ -30,12 +30,22 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { S3Page } from "./pages/S3Page";
 import { WebServersPage } from "./pages/WebServersPage";
 import { ApiAccessPage } from "./pages/ApiAccessPage";
+import { UsersPage } from "./pages/UsersPage";
 import { notifications } from "@mantine/notifications";
 import { cssVariablesResolver, theme } from "./theme/theme";
 
 export function createQueryClient(): QueryClient {
   // Any request that finds the session gone sends the admin back to the login page.
   const onError = (error: unknown) => {
+    if (isApiError(error, "permission_denied")) {
+      // The menu hides what a user may not do; this catches what slipped through.
+      notifications.show({
+        id: "permission-denied",
+        color: "orange",
+        message: i18n.t("errors.permission_denied"),
+      });
+      return;
+    }
     if (!isApiError(error, "not_authenticated")) return;
     if (queryClient.getQueryData(ME_KEY) === null) return;
     queryClient.clear();
@@ -107,6 +117,7 @@ export function AppRoutes() {
           <Route path="/projects/:id/edit" element={<ProjectFormPage />} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="/api-access" element={<ApiAccessPage />} />
+          <Route path="/users" element={<UsersPage />} />
           <Route path="/help" element={<HelpPage />} />
           <Route path="/help/:articleId" element={<HelpPage />} />
           <Route path="/settings/backups" element={<BackupSettingsPage />} />

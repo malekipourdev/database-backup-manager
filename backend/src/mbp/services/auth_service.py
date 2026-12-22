@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from cryptography.fernet import InvalidToken
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from mbp.api.errors import ApiError
@@ -135,7 +136,7 @@ class AuthService:
         else:
             verified = verify_password(admin.password_hash, password)
 
-        if not verified or admin is None:
+        if not verified or admin is None or not admin.enabled:
             self._record_failure(key, attempt, now)
             self.db.commit()
             raise ApiError(401, "invalid_credentials")
@@ -159,7 +160,7 @@ class AuthService:
     def login_second_factor(self, challenge: str, code: str) -> LoginResult:
         """Finish a 2FA sign-in with a TOTP code or a one-time recovery code."""
         admin = self.admins.get(read_challenge(challenge, self.admins))
-        if admin is None or not admin.totp_enabled:
+        if admin is None or not admin.totp_enabled or not admin.enabled:
             raise ApiError(401, "challenge_expired")
         key = admin.username
         now = self.clock()
@@ -172,6 +173,19 @@ class AuthService:
             raise ApiError(401, "invalid_code")
         self.attempts.delete(key)
         return LoginResult(admin=admin, token=self._start_session(admin))
+
+    def change_password(
+        self, admin: AdminAccount, current: str, new: str, keep: AuthSession | None
+    ) -> None:
+        if not verify_password(admin.password_hash, current):
+            raise ApiError(403, "wrong_password", fields={"current_password": "wrong_password"})
+        self.admins.update_password_hash(admin, hash_password(new))
+        stmt = delete(AuthSession).where(AuthSession.admin_id == admin.id)
+        if keep is not None:
+            stmt = stmt.where(AuthSession.id != keep.id)
+        self.db.execute(stmt)
+        self.db.commit()
+        logger.info("Password changed by %r", admin.username)
 
     def logout(self, session: AuthSession) -> None:
         self.sessions.delete(session)

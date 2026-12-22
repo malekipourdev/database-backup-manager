@@ -42,6 +42,13 @@ class LoginRequest(BaseModel):
 class Me(BaseModel):
     username: str
     two_factor_enabled: bool = False
+    role: str = "admin"
+    is_admin: bool = True
+    # The level on every area of the panel ("none" | "read" | "write"), as the user really
+    # has it (what limits on servers take away is already out).
+    permissions: dict[str, Literal["none", "read", "write"]] = Field(default_factory=dict)
+    # The servers the user may use; null: every server.
+    server_ids: list[int] | None = None
 
 
 class LoginResponse(BaseModel):
@@ -1721,3 +1728,96 @@ class WebhookDeliveryOut(BaseModel):
     detail: str | None
     duration_ms: int | None
     finished_at: datetime | None
+
+
+# --- Users ---
+
+PASSWORD_MIN = 10
+USERNAME_RE = re.compile(r"^[^\s/\\]{1,64}$")
+
+
+def validate_username(value: str) -> str:
+    value = value.strip().lower()
+    if not USERNAME_RE.match(value):
+        raise ValueError("invalid_username")
+    return value
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: SecretStr = Field(min_length=1, max_length=1024)
+    new_password: SecretStr = Field(min_length=PASSWORD_MIN, max_length=1024)
+
+
+class UserCreate(BaseModel):
+    """The password of the admin creating the user confirms it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: SecretStr = Field(min_length=PASSWORD_MIN, max_length=1024)
+    role: Literal["admin", "operator", "viewer", "custom"] = "viewer"
+    # {area: "read" | "write"}. Omitted: what the role's preset grants (nothing for custom).
+    permissions: dict[str, str] | None = None
+    # The servers the user may use; null: every server.
+    server_ids: list[int] | None = Field(default=None, max_length=500)
+    admin_password: SecretStr = Field(min_length=1, max_length=1024)
+
+    _username = field_validator("username")(validate_username)
+
+
+class UserUpdate(BaseModel):
+    """Omitted fields are kept; `server_ids: null` gives every server."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["admin", "operator", "viewer", "custom"] | None = None
+    permissions: dict[str, str] | None = None
+    server_ids: list[int] | None = Field(default=None, max_length=500)
+    enabled: bool | None = None
+    admin_password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class UserPasswordReset(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_password: SecretStr = Field(min_length=PASSWORD_MIN, max_length=1024)
+    admin_password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    role: str
+    enabled: bool
+    # What was granted ({area: "read" | "write"}); admins have everything.
+    permissions: dict[str, str]
+    server_ids: list[int] | None
+    two_factor_enabled: bool
+    last_login_at: datetime | None
+    created_at: datetime
+    # Is this the account making the request.
+    is_you: bool = False
+
+
+class UserMeta(BaseModel):
+    areas: list[str]
+    admin_only_areas: list[str]
+    roles: list[str]
+    presets: dict[str, dict[str, str]]
+    # Areas a user limited to some servers cannot use / can only read.
+    hidden_when_limited: list[str]
+    read_only_when_limited: list[str]
+    password_min_length: int
+
+
+class AuditEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    actor: str
+    action: str
+    target: str | None
+    detail: dict | None

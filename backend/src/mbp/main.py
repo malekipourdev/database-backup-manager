@@ -19,12 +19,14 @@ from mbp.api import (
     schedules,
     servers,
     storage,
+    users,
     v1,
     webhooks,
     webservers,
 )
 from mbp.api.errors import register_error_handlers
 from mbp.apiaccess.middleware import ApiV1Middleware
+from mbp.apiaccess.servers import enforce_servers
 from mbp.apiaccess.webhooks import WebhookDispatcher
 from mbp.backups.runner import BackupRunner
 from mbp.backups.scheduler import BackupScheduler
@@ -37,6 +39,7 @@ from mbp.db import get_sessionmaker
 from mbp.logging import configure_logging
 from mbp.notifications.monitor import AlertMonitor
 from mbp.notifications.notifier import Notifier
+from mbp.permissions import enforce_permissions
 from mbp.projects.runner import DeployRunner
 from mbp.repositories.server_repository import ServerRepository
 from mbp.security import crypto
@@ -138,9 +141,16 @@ def create_app() -> FastAPI:
     # or, under /api/v1, an API key with the needed scope.
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(auth.public_router, prefix=API_PREFIX)
-    protected = [Depends(require_session), Depends(require_csrf)]
+    # Then what the user may do (their level on the route's area) and where (their servers).
+    protected = [
+        Depends(require_session),
+        Depends(require_csrf),
+        Depends(enforce_permissions),
+        Depends(enforce_servers),
+    ]
     app.include_router(auth.router, prefix=API_PREFIX, dependencies=protected)
     app.include_router(api_access.router, prefix=API_PREFIX, dependencies=protected)
+    app.include_router(users.router, prefix=API_PREFIX, dependencies=protected)
     # Everything below is also the external API, /api/v1, with API keys instead of the
     # session (see mbp.api.v1).
     features = [

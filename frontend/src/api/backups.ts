@@ -138,8 +138,9 @@ export function fetchRuns(query: RunQuery): Promise<RunPage> {
   return apiFetch<RunPage>(`/backups/runs?${runQueryString(query)}`);
 }
 
-export function useRunHistory(query: RunQuery) {
+export function useRunHistory(query: RunQuery, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: backupKeys.list(query),
     queryFn: () => fetchRuns(query),
     placeholderData: keepPreviousData,

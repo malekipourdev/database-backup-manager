@@ -19,6 +19,7 @@ from mbp.apiaccess.openapi import SELF_TAG, TITLE, catalog, get_spec
 from mbp.apiaccess.servers import enforce_servers
 from mbp.db import get_db
 from mbp.models import ApiKey
+from mbp.permissions import enforce_permissions
 from mbp.repositories.server_repository import ServerRepository
 
 OPENAPI_PATH = f"{V1_PREFIX}/openapi.json"
@@ -85,5 +86,12 @@ def include_v1(app: FastAPI, routers: list[APIRouter]) -> None:
     v1.include_router(health.router)
     v1.include_router(meta)
     for router in routers:
-        v1.include_router(router, dependencies=[Depends(require_api_key), Depends(enforce_servers)])
+        v1.include_router(
+            router,
+            dependencies=[
+                Depends(require_api_key),
+                Depends(enforce_permissions),
+                Depends(enforce_servers),
+            ],
+        )
     app.include_router(v1)

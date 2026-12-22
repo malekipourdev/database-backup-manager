@@ -1681,6 +1681,66 @@ docker compose exec backend python -m mbp.cli disable-2fa admin
 
 Then sign in with the password and set it up again.
 
+@@article users /users
+@title Users and what they may do
+@summary Let other people in, each with their own servers and areas.
+Besides your own admin account, you can create accounts for others (a colleague, a developer, a client) and decide exactly what each may see and do. Everything is on the [Users](/users) page, which only admins see.
+
+## Adding a user
+
+1. Press **New user** and type a username and a first password (at least 10 characters). Tell them the password privately; they can change it on the [Account](/account) page.
+2. Choose a **role** (below), the **servers** they may use, and adjust the **areas** if you want.
+3. Confirm with **your own password** and press **Create user**.
+
+## Roles
+
+- **Admin**: everything, on every server, including users and API access. At least one enabled admin always exists: the last one cannot be disabled, deleted or demoted, and nobody can disable, delete or demote their own account.
+- **Operator**: changes databases, backups, schedules, containers, projects, web servers and S3 storage; only views servers, storage settings and alerts.
+- **Viewer**: sees everything of the chosen servers and changes nothing.
+- **Custom**: you pick the level of each area yourself. Changing any row of a role makes the user _Custom_ (unless it happens to equal Operator or Viewer).
+
+A role is only a starting point: its levels are copied onto the user, so editing the presets later never changes anyone by surprise.
+
+## Every day
+
+- **Edit access** takes effect at once, on the user's next click: no need for them to sign in again.
+- **Reset password** sets a new password and signs them out everywhere. It also lifts a lockout from failed attempts.
+- **Turn off two-step verification** helps when they lost their phone; they set it up again after signing in.
+- **Disable** signs them out and blocks sign-in and their API keys without deleting anything; **Enable** undoes it. **Delete** removes the account and its API keys for good.
+- The **Activity** tab lists who changed which user and when. Passwords are never recorded.
+
+Next: [How permissions work](#users-access).
+
+@@article users-access
+@title How permissions work
+@summary Servers, areas and levels, and what a refusal looks like.
+
+## Three parts
+
+1. **Servers**: all of them, or the ones you choose. A user limited to some servers sees only those: other servers, their databases, backups, containers, projects, web servers and S3 spaces simply do not exist for them (the server switcher, overview and search show only theirs). A server they add themselves joins their servers.
+2. **Areas**: each page of the panel is an area (Servers, Databases, Backups, Schedules, Containers, Projects, Web servers, S3 storage, Alerts, Bots, Webhooks, Backup settings, Remote storage). Each has a level: **None** (hidden), **View** or **Change** (change includes view).
+3. **Admin-only**: [Users](/users) and API access can only be used by admins.
+
+## Limited to some servers
+
+Alert routing belongs to the whole panel, not to one server, so a user limited to some servers has **no access** to Alerts, Bots and Webhooks, and can only **view** the backup settings and remote storage (these are shared by all servers). Give such things to someone with access to every server.
+
+## Downloading backups
+
+A dump holds all the data of a database, so downloading a backup file needs **Change** on Backups.
+
+## Where it is enforced
+
+On the server, for every request: the panel's pages and the [external API](#api) alike. Hiding menu items is only a convenience. Something not allowed answers with the code `permission_denied` (HTTP 403); something on a server the user does not have answers as if it did not exist (404).
+
+## API keys
+
+A key acts as the admin or user who created it, and can never do more than that user: its scopes and servers are intersected with the user's. Disabling a user stops their keys. Only admins create keys.
+
+## Bots
+
+The Bale and Telegram bots work with the bot admins you link, not with panel users. Confirming a container action or a deploy in a bot with a two-step code accepts only **admins'** codes.
+
 @@article forgot-password
 @title Forgotten password or locked out
 @summary Getting access back from the server.
@@ -1705,7 +1765,7 @@ docker compose exec backend python -m mbp.cli reset-password admin --generate
 @title Security notes
 @summary The panel's security measures, and recommendations.
 
-- Every page and API needs a signed-in admin (except the login page and `/api/health`).
+- Every page and API needs a signed-in user, and each request is checked against that user's [permissions](#users-access) (except the login page and `/api/health`).
 - Sessions end after 30 minutes of inactivity. After 5 failed sign-ins, a username is locked for 15 minutes.
 - Database passwords, the storage key, bot tokens, server tokens, repository keys and project variables are **stored encrypted** and never appear in responses or logs.
 - `docker.sock` is given only to the agent, never to the panel itself.

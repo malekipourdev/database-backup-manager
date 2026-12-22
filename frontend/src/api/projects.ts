@@ -103,9 +103,10 @@ export const isActive = (d: DeploymentSummary | null | undefined) =>
   d?.status === "queued" || d?.status === "running";
 
 /** The current server's projects. */
-export function useProjects() {
+export function useProjects(enabled = true) {
   const server = useCurrentServer().id;
   return useQuery({
+    enabled,
     queryKey: [...projectKeys.list, server] as const,
     queryFn: () =>
       apiFetch<Project[]>(server === null ? "/projects" : `/projects?server=${server}`),

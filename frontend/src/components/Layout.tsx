@@ -5,6 +5,8 @@ import {
   Kbd,
   Loader,
   SegmentedControl,
+  Stack,
+  Text,
   Tooltip,
   UnstyledButton,
 } from "@mantine/core";
@@ -14,10 +16,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 
-import { ME_KEY, logout, useMe } from "../api/auth";
+import { ME_KEY, hasLevel, logout, useMe } from "../api/auth";
 import { errorMessage } from "../api/client";
 import { LANGUAGES } from "../i18n";
-import { NAV_GROUPS, type NavItem, TAB_ITEMS, isActive, locate } from "../navigation";
+import { NAV_GROUPS, type NavItem, TAB_ITEMS, canOpen, isActive, locate } from "../navigation";
 import { CurrentServerProvider, useCurrentServer } from "../server/CurrentServer";
 import {
   CaretDown,
@@ -119,6 +121,7 @@ function storeOpenGroups(open: Set<string>): void {
 function NavMenu({ idPrefix }: { idPrefix: string }) {
   const { t, i18n } = useTranslation();
   const { pathname } = useLocation();
+  const me = useMe().data;
   const [open, setOpen] = useState(readOpenGroups);
   const current = locate(pathname).group?.id;
   const Caret = i18n.dir(i18n.language) === "rtl" ? CaretLeft : CaretRight;
@@ -145,15 +148,15 @@ function NavMenu({ idPrefix }: { idPrefix: string }) {
   return (
     <div className="cl-nav">
       {NAV_GROUPS.map((group) => {
+        const visible = group.items.filter((item) => !item.hidden && canOpen(item, me));
+        if (visible.length === 0) return null;
         const items = (
           <ul id={`${idPrefix}-${group.id}-items`}>
-            {group.items
-              .filter((item) => !item.hidden)
-              .map((item) => (
-                <li key={item.to}>
-                  <NavLink item={item} active={isActive(item, pathname)} />
-                </li>
-              ))}
+            {visible.map((item) => (
+              <li key={item.to}>
+                <NavLink item={item} active={isActive(item, pathname)} />
+              </li>
+            ))}
           </ul>
         );
         if (!group.label) {
@@ -312,19 +315,22 @@ function GoTo() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { servers, server, select } = useCurrentServer();
+  const me = useMe().data;
   const actions = useMemo<SpotlightActionData[]>(() => {
     const pages = NAV_GROUPS.flatMap((group) =>
-      group.items.map((item) => {
-        const ItemIcon = item.icon;
-        return {
-          id: `page:${item.to}`,
-          label: t(item.label),
-          description: group.label ? t(group.label) : undefined,
-          keywords: item.keywords ? t(item.keywords) : undefined,
-          leftSection: <ItemIcon size={18} aria-hidden />,
-          onClick: () => navigate(item.to),
-        };
-      }),
+      group.items
+        .filter((item) => canOpen(item, me))
+        .map((item) => {
+          const ItemIcon = item.icon;
+          return {
+            id: `page:${item.to}`,
+            label: t(item.label),
+            description: group.label ? t(group.label) : undefined,
+            keywords: item.keywords ? t(item.keywords) : undefined,
+            leftSection: <ItemIcon size={18} aria-hidden />,
+            onClick: () => navigate(item.to),
+          };
+        }),
     );
     const switches = servers
       .filter((s) => s.paired && s.id !== server?.id)
@@ -337,7 +343,7 @@ function GoTo() {
         onClick: () => select(s.id),
       }));
     return [...pages, ...switches];
-  }, [t, navigate, servers, server, select]);
+  }, [t, navigate, servers, server, select, me]);
 
   return (
     <Spotlight
@@ -360,6 +366,36 @@ export function Layout() {
     <CurrentServerProvider>
       <PanelLayout />
     </CurrentServerProvider>
+  );
+}
+
+/** The page, or a notice when the user's rights do not cover its area. */
+function PageAccess({ pathname }: { pathname: string }) {
+  const { t } = useTranslation();
+  const me = useMe().data;
+  const item = locate(pathname).item;
+  if (item && !canOpen(item, me)) {
+    return (
+      <Alert color="orange" variant="light" title={t("forbidden.title")}>
+        <Stack gap="xs" align="flex-start">
+          <Text size="sm">{t("forbidden.body")}</Text>
+          <Button component={Link} to="/overview" variant="default" size="compact-sm">
+            {t("forbidden.back")}
+          </Button>
+        </Stack>
+      </Alert>
+    );
+  }
+  const readOnly = Boolean(item?.area) && !hasLevel(me, item!.area!, "write");
+  return (
+    <>
+      {readOnly && (
+        <Alert color="gray" variant="light" mb="md" data-testid="read-only-notice">
+          {t("layout.readOnlyNotice")}
+        </Alert>
+      )}
+      <Outlet />
+    </>
   );
 }
 
@@ -456,7 +492,7 @@ function PanelLayout() {
         <main className="cl-content" id="main" ref={main} tabIndex={-1}>
           <div className="cl-content-inner">
             {currentServer.ready ? (
-              <Outlet />
+              <PageAccess pathname={pathname} />
             ) : currentServer.error ? (
               <Alert color="red">{errorMessage(t, currentServer.error)}</Alert>
             ) : (
@@ -467,7 +503,7 @@ function PanelLayout() {
       </div>
 
       <nav className="cl-tabbar" aria-label={t("layout.quickNavigation")}>
-        {TAB_ITEMS.map((item) => {
+        {TAB_ITEMS.filter((item) => canOpen(item, me.data)).map((item) => {
           const ItemIcon = item.icon;
           const active = isActive(item, pathname);
           return (

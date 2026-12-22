@@ -6,6 +6,7 @@ from mbp.models.api_access import (
     ApiWebhook,
     ApiWebhookDelivery,
 )
+from mbp.models.audit import AuditEvent
 from mbp.models.backup_run import BackupRun
 from mbp.models.backup_settings import BackupSettings
 from mbp.models.bot import BotAdmin, BotLinkCode, BotSettings
@@ -26,6 +27,7 @@ from mbp.models.webserver import WebAction, WebCheck, WebCheckResult, WebServerS
 __all__ = [
     "AlertState",
     "AdminAccount",
+    "AuditEvent",
     "ApiKey",
     "ApiRequestLog",
     "ApiSettings",

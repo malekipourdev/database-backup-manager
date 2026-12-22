@@ -39,7 +39,7 @@ def test_only_allow_listed_routes_work_without_a_session(app, client):
 
 def test_every_dashboard_feature_is_in_the_external_api(app):
     routes = all_routes(app)
-    dashboard_only = re.compile(r"^/api/(auth|api-access)(/|$)")
+    dashboard_only = re.compile(r"^/api/(auth|api-access|users)(/|$)")
     for method, path in routes:
         if path.startswith("/api/v1/") or dashboard_only.match(path):
             continue
