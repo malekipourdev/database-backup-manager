@@ -68,7 +68,7 @@ def audit(
 def list_users(
     me: AdminAccount = Depends(require_session), db: Session = Depends(get_db)
 ) -> list[UserOut]:
-    return [_out(u, me) for u in UserService(db, me).list()]
+    return [_out(u, me) for u in UserService(db, me).everyone()]
 
 
 @router.post("/users", response_model=UserOut, status_code=201)

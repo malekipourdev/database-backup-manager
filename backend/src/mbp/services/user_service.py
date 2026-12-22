@@ -31,7 +31,7 @@ class UserService:
 
     # --- reading ---
 
-    def list(self) -> list[AdminAccount]:
+    def everyone(self) -> list[AdminAccount]:
         return list(self.db.scalars(select(AdminAccount).order_by(AdminAccount.id)))
 
     def get(self, user_id: int) -> AdminAccount:
