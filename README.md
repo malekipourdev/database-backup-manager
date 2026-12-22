@@ -140,6 +140,7 @@ a trusted private network sits in front of the panel.
 | `MBP_SCHEDULE_MISFIRE_GRACE_SECONDS` | `300` | A scheduled backup whose time passed while the panel was down still starts if the panel is back within this many seconds. Later ones are skipped until the next scheduled time. |
 | `COMPOSE_PROFILES` | (none) | Set to `containers` to run the agent for [container management](#containers). |
 | `MBP_DOCKER_GID` | `999` | The group ID of the Docker socket on the server (`stat -c %g /var/run/docker.sock`); the agent needs it to use the socket. |
+| `APT_MIRROR` | empty | A Debian mirror for the image build, for servers where `deb.debian.org` is slow or blocked, e.g. `https://mirror2.chabokan.net`. Read at `docker compose build` time. |
 | `MBP_DOCKER_SOCKET` | `/var/run/docker.sock` | The Docker socket on the server, e.g. for rootless Docker or Podman (`/run/user/1000/podman/podman.sock`). |
 | `MBP_PROJECTS_DIR` | `/opt/mbp-projects` | Where the agent checks out [projects](#projects-deploy-from-git) on the server. It is mounted at the same path in the agent, so relative bind mounts in their compose files work. Must be writable by uid 10001. |
 | `MBP_CONTAINER_MONITOR_SECONDS` | `60` | How often containers and server resources are checked for alerts. `0` turns these checks off. |

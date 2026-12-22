@@ -5,6 +5,8 @@ services:
     build:
       context: ./backend
       target: runtime
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
     restart: unless-stopped
     environment:
       MBP_ENCRYPTION_KEY: ${MBP_ENCRYPTION_KEY:?Set MBP_ENCRYPTION_KEY in .env}
@@ -59,6 +61,8 @@ services:
     build:
       context: ./backend
       target: agent
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
     profiles: ["containers"]
     restart: unless-stopped
     environment:

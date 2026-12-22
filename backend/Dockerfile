@@ -37,6 +37,12 @@ COPY --from=builder /app/.venv /app/.venv
 # --- Agent (docker compose target "agent"): the only image with Docker tools.
 # git and ssh fetch deployed projects; the Docker CLI runs docker compose. ---
 FROM base AS agent
+# Optional Debian mirror for apt (e.g. https://mirror2.chabokan.net), for servers where
+# deb.debian.org is slow or blocked. Empty keeps the official one. Set APT_MIRROR in .env.
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s#http[s]*://deb.debian.org#${APT_MIRROR%/}#g" /etc/apt/sources.list.d/debian.sources; \
+    fi
 # The dump tools back up databases on another server (mariadb-client: mariadb-dump).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client ca-certificates mariadb-client \
@@ -55,6 +61,12 @@ CMD ["python", "-m", "mbp.agent"]
 
 # --- Runtime (the backend; default target): venv + migrations + dump tools ---
 FROM base AS runtime
+# Optional Debian mirror for apt (e.g. https://mirror2.chabokan.net), for servers where
+# deb.debian.org is slow or blocked. Empty keeps the official one. Set APT_MIRROR in .env.
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s#http[s]*://deb.debian.org#${APT_MIRROR%/}#g" /etc/apt/sources.list.d/debian.sources; \
+    fi
 ENV MBP_DATABASE_URL=sqlite:////data/mbp.db \
     MBP_BACKUP_ROOT=/backups
 

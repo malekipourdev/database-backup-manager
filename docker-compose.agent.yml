@@ -11,6 +11,8 @@ services:
     build:
       context: ./backend
       target: agent
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
     restart: unless-stopped
     # The host's network: the agent reaches databases published on the host (127.0.0.1)
     # and other containers by name, and the host firewall (ufw, ...) applies to its port.
