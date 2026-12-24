@@ -610,6 +610,48 @@ describe("S3 files", () => {
     expect(await screen.findByText(/size or object limit is reached/)).toBeInTheDocument();
   });
 
+  it("publishes just the selected file and copies its permanent link", async () => {
+    let published = false;
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    try {
+      files(RUNNING, (path, init) => {
+        if (path.endsWith("/visibility") && init.method === "PUT") {
+          const body = JSON.parse(String(init.body));
+          published = body.public === true && body.key === "readme.txt";
+          return { status: 204 };
+        }
+        if (published && path.endsWith("/objects")) {
+          const data = listing("");
+          return {
+            status: 200,
+            body: {
+              ...data,
+              files: [
+                {
+                  ...data.files[0],
+                  published: true,
+                  public_url: "https://cdn.example.org/api/public/s3/example?key=readme.txt",
+                },
+              ],
+            },
+          };
+        }
+        return null;
+      });
+      await open();
+      await user.click(await screen.findByRole("button", { name: "Publish file" }));
+      await user.click(await screen.findByRole("button", { name: "Copy direct link" }));
+      expect(writeText).toHaveBeenCalledWith(
+        "https://cdn.example.org/api/public/s3/example?key=readme.txt",
+      );
+    } finally {
+      confirm.mockRestore();
+      writeText.mockRestore();
+    }
+  });
+
   it("offers share links only when the space has an HTTPS domain", async () => {
     files(RUNNING);
     await open();

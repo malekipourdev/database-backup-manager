@@ -5,20 +5,24 @@ installation, never returned) and the last known state. What the agent reports i
 page shows; the stored state is corrected to match it.
 """
 
+import hashlib
 import logging
 import re
 import secrets
 from datetime import UTC, datetime
 from urllib.parse import quote
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mbp.api.errors import ApiError
+from mbp.config import get_settings
 from mbp.containers.agent_client import AgentClient
 from mbp.db import utcnow
 from mbp.logging import register_secret
 from mbp.models import S3Action, S3Space, Server
+from mbp.models.s3 import S3Public
 from mbp.repositories.container_repository import ContainerRepository
 from mbp.repositories.s3_repository import S3Repository
 from mbp.security import crypto
@@ -334,7 +338,9 @@ class S3Service:
         def work() -> dict:
             if confirm != name:
                 raise ApiError(422, "confirmation_mismatch", fields={"confirm": "mismatch"})
-            return self._admin("buckets/delete", name=name)
+            result = self._admin("buckets/delete", name=name)
+            self._forget_links(name, prefix="")
+            return result
 
         self._change("bucket_delete", actor, source, name, work)
 
@@ -536,12 +542,25 @@ class S3Service:
     def list_objects(self, bucket: str, prefix: str, token: str | None, limit: int) -> dict:
         prefix = self._valid_prefix(prefix)
         page = self._files(bucket, "list", prefix=prefix, token=token, limit=limit)
+        keys = [f["key"] for f in page["files"]]
+        links = list(self.db.scalars(self._links(bucket).where(S3Public.key.in_(["", *keys]))))
+        bucket_id = self._bucket_id(bucket) if links else None
+        tokens = {link.key: link.token for link in links if link.bucket_id == bucket_id}
+        origin = get_settings().s3_public_origin
+
+        def describe(f):
+            key = f["key"]
+            token = tokens.get(key) or tokens.get("")
+            url = f"{origin}/api/public/s3/{token}?key={quote(key, safe='')}" if token else None
+            return {**f, "name": key[len(prefix) :], "public_url": url, "published": key in tokens}
+
         return {
+            "bucket_public": "" in tokens,
             "prefix": prefix,
             "folders": [
                 {"prefix": p, "name": p[len(prefix) :].rstrip("/")} for p in page["folders"]
             ],
-            "files": [{**f, "name": f["key"][len(prefix) :]} for f in page["files"]],
+            "files": [describe(f) for f in page["files"]],
             "next_token": page["next_token"],
         }
 
@@ -570,7 +589,9 @@ class S3Service:
 
         def work() -> dict:
             self._ensure_access(bucket)
-            return self._files(bucket, "delete", key=key)
+            result = self._files(bucket, "delete", key=key)
+            self._forget_links(bucket, key=key)
+            return result
 
         self._run("object_delete", actor, source, work, target=f"{bucket}/{key}", view=False)
 
@@ -581,7 +602,9 @@ class S3Service:
 
         def work() -> dict:
             self._ensure_access(bucket)
-            return self._files(bucket, "delete-prefix", prefix=prefix)
+            result = self._files(bucket, "delete-prefix", prefix=prefix)
+            self._forget_links(bucket, prefix=prefix)
+            return result
 
         return self._run(
             "folder_delete", actor, source, work, target=f"{bucket}/{prefix}", view=False
@@ -638,3 +661,83 @@ class S3Service:
             return {"url": result["url"], "expires_in": expires}
 
         return self._run("object_share", actor, source, work, target=f"{bucket}/{key}", view=False)
+
+    def _bucket_id(self, name: str) -> str:
+        for item in self._admin("buckets/list", name=name)["buckets"]:
+            if item["name"] == name:
+                return item["id"]
+        raise ApiError(404, "s3_bucket_not_found")
+
+    def _links(self, bucket: str):
+        row = self.repo.get(self.server.id)
+        if not row:
+            raise ApiError(404, "s3_not_installed")
+        return select(S3Public).where(S3Public.space_id == row.id, S3Public.bucket == bucket)
+
+    def visibility(self, bucket: str, key: str | None, public: bool, *, actor: str, source: str):
+        def work():
+            if key is not None:
+                self._valid_key(key)
+            bucket_id = self._bucket_id(bucket)
+            query = self._links(bucket).where(S3Public.bucket_id == bucket_id)
+            # Keep indexes short on MySQL and distinguish case-sensitive S3 keys.
+            digest = hashlib.sha256((key or "").encode()).hexdigest()
+            link = self.db.scalar(query.where(S3Public.key_hash == digest))
+            if public and not link:
+                self._ensure_access(bucket)
+                if key:
+                    self.object_info(bucket, key)
+                row = self.repo.get(self.server.id)
+                self.db.add(
+                    S3Public(
+                        token=secrets.token_hex(24),
+                        key_hash=digest,
+                        space_id=row.id,
+                        bucket=bucket,
+                        bucket_id=bucket_id,
+                        key=key or "",
+                    )
+                )
+                try:
+                    self.db.flush()
+                except IntegrityError as exc:
+                    self.db.rollback()
+                    raise ApiError(409, "s3_conflict") from exc
+            elif not public and link:
+                self.db.delete(link)
+
+        self._run(
+            "publish" if public else "unpublish",
+            actor,
+            source,
+            work,
+            target=f"{bucket}/{key or ''}",
+            view=False,
+        )
+
+    def public_download(self, link: S3Public, key: str):
+        # Never grant permissions, mint credentials or write audit records for anonymous traffic.
+        row = self.repo.get(self.server.id)
+        if (
+            not row
+            or not row.panel_key_id
+            or not row.panel_key_secret_encrypted
+            or any(part in (".", "..") for part in key.split("/"))
+            or self._bucket_id(link.bucket) != link.bucket_id
+        ):
+            raise ApiError(404, "s3_object_not_found")
+        return self.agent.s3_download(
+            {
+                "bucket": link.bucket,
+                "key": self._valid_key(key),
+                "key_id": row.panel_key_id,
+                "secret": crypto.decrypt(row.panel_key_secret_encrypted),
+            }
+        )
+
+    def _forget_links(self, bucket: str, *, key=None, prefix=None):
+        for link in self.db.scalars(self._links(bucket)):
+            if (key is not None and link.key == key) or (
+                prefix is not None and link.key.startswith(prefix)
+            ):
+                self.db.delete(link)

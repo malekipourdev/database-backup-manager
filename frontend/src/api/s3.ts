@@ -262,6 +262,8 @@ export interface S3Folder {
 }
 
 export interface S3File {
+  public_url?: string | null;
+  published?: boolean;
   key: string;
   name: string;
   size: number;
@@ -269,6 +271,7 @@ export interface S3File {
 }
 
 export interface S3Listing {
+  bucket_public?: boolean;
   prefix: string;
   folders: S3Folder[];
   files: S3File[];
@@ -344,10 +347,14 @@ export async function fetchObject(
   server: ServerRef,
   bucket: string,
   key: string,
+  signal: AbortSignal,
 ): Promise<ArrayBuffer> {
   let response: Response;
   try {
-    response = await fetch(downloadUrl(server, bucket, key), { credentials: "same-origin" });
+    response = await fetch(downloadUrl(server, bucket, key), {
+      credentials: "same-origin",
+      signal,
+    });
   } catch {
     throw new ApiError(0, "network_error");
   }
@@ -396,4 +403,14 @@ export function uploadObject(
     xhr.send(file);
   });
   return { promise, abort: () => xhr.abort() };
+}
+
+export function useVisibility(server: ServerRef) {
+  return useStorageChange(
+    ({ bucket, ...body }: { bucket: string; key: string | null; public: boolean }) =>
+      apiFetch<void>(withServer(`${bucketPath(bucket)}/visibility`, server), {
+        method: "PUT",
+        body,
+      }),
+  );
 }

@@ -777,7 +777,13 @@ def test_files_the_panels_own_key_is_made_once_granted_and_never_listed(auth_cli
     bucket = space_with_bucket(auth_client, fake)
     page = auth_client.get(f"/api/s3/buckets/{bucket}/objects")
     assert page.status_code == 200, page.text
-    assert page.json() == {"prefix": "", "folders": [], "files": [], "next_token": None}
+    assert page.json() == {
+        "bucket_public": False,
+        "prefix": "",
+        "folders": [],
+        "files": [],
+        "next_token": None,
+    }
     # The first call was refused, the key was granted read and write, and the call repeated.
     paths = [path for path, _ in fake.object_calls]
     assert paths == ["list", "list"]
@@ -925,3 +931,50 @@ def test_files_routes_need_a_session(client):
         ("POST", "/api/s3/buckets/x/share"),
     ):
         assert client.request(method, path).status_code == 401, path
+
+
+def test_public_file_and_bucket(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    key = "عکس +&.png"
+    for name in [key, "other.html"]:
+        auth_client.put(f"{base}/upload", params={"key": name}, content=b"test")
+
+    def listing():
+        page = auth_client.get(f"{base}/objects").json()
+        return {f["key"]: f["public_url"] for f in page["files"]}
+
+    def visibility(public, target=None):
+        assert (
+            auth_client.put(
+                f"{base}/visibility", json={"public": public, "key": target}
+            ).status_code
+            == 204
+        )
+
+    assert listing()[key] is None
+    visibility(True, key)
+    link = listing()[key]
+    assert auth_client.get(link.split("?")[0], params={"key": "other.html"}).status_code == 404
+    visibility(True)
+    other = listing()["other.html"]
+    assert auth_client.get(other).headers["content-disposition"] == "attachment"
+    visibility(False)
+    assert auth_client.get(other).status_code == 404
+    assert auth_client.head(link).headers["content-length"] == "4"
+    got = auth_client.get(link)
+    assert got.content == b"test"
+    assert got.headers["content-type"] == "image/png"
+    visibility(False, key)
+    assert auth_client.get(link).status_code == 404
+    visibility(True, key)
+    fresh = listing()[key]
+    assert fresh != link
+    auth_client.delete(f"{base}/objects", params={"key": key})
+    auth_client.put(f"{base}/upload", params={"key": key}, content=b"replacement")
+    assert auth_client.get(fresh).status_code == 404
+    visibility(True, key)
+    final = listing()[key]
+    auth_client.cookies.clear()
+    assert auth_client.get(final).content == b"replacement"
+    assert auth_client.put(f"{base}/visibility", json={"public": True}).status_code == 401

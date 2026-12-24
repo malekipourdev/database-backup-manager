@@ -918,6 +918,44 @@ removes the space. The **Buckets** and **Access keys** tabs manage what is insid
   sandbox policy so stored HTML never runs in the panel. Changes and downloads are audited and
   follow the server's read-only setting. Share links are presigned URLs for the HTTPS domain
   (10 minutes to 7 days). Behind your own nginx, raise `client_max_body_size` for big uploads.
+- **Permanent links.** In **Files**, choose **Publish file** and **Copy direct link**. Use the
+  entire URL as an image's `src`, including `?key=...`. Anyone with this link can read the
+  current contents of this path without signing in. Replacing the file updates the same URL.
+  **Revoke file link** invalidates the link. Deleting via the panel clears the file grant.
+  External S3 writes and deletes do not clear grants. Presigned links expire independently.
+- **Publish bucket** lets anyone with a bucket link read *any known key*, including future uploads.
+  This does not give permission to list or write. **Make bucket private** revokes bucket links.
+  Individually published files remain public until their own links are revoked. To keep one
+  file private, leave the bucket private and publish only the files you intend to share.
+  The API uses `PUT /api/v1/s3/buckets/{name}/visibility` with `{"key":"folder/a.png","public":true}`.
+  Send an explicit null key to target the whole bucket and false to revoke.
+- **Previews** load into browser memory on demand. Limits are 32 MiB for images and PDFs,
+  128 MiB for MP4, WebM and Ogg video, and 2 MiB for text. Playback needs browser codec support.
+- **Custom HTTPS origin.** By default permanent links use the panel origin. The panel streams
+  public reads through the agent. The Garage endpoint still handles signed S3 requests.
+  To use a dedicated TLS site such as `cdn.example.org`, point DNS to the panel host, install
+  its certificate, and add the following location to its nginx HTTPS server block. Return
+  404 for all other paths on a dedicated media host. To reuse the existing S3 hostname on
+  the same host, add only this location ahead of the Garage proxy and keep the other paths
+  unchanged. Reserve this prefix and recheck it if the panel regenerates the virtual host.
+  Substitute the configured panel port if it differs from 8080.
+
+  ```nginx
+  location ^~ /api/public/s3/ {
+      limit_except GET { deny all; }
+      proxy_pass http://127.0.0.1:8080;
+      proxy_set_header Host $host;
+      proxy_set_header Cookie "";
+      proxy_set_header Authorization "";
+      proxy_buffering off;
+      proxy_cache off;
+  }
+  ```
+
+  Test and reload nginx, set `MBP_S3_PUBLIC_ORIGIN=https://cdn.example.org` in the panel's
+  `.env` to the actual HTTPS origin (no trailing slash), then recreate the backend.
+  Preserve query strings and disable CDN caching for this path so revocations take effect.
+  Verify the copied link in a signed-out browser. Never put an S3 secret in client-side code.
 - **Learn it in the panel.** *Help → Remote storage and retention* has step-by-step articles for
   installing, buckets and keys, the domain, and connecting projects (AWS CLI, boto3).
 - **Pinned.** The image is pinned by version and digest in `backend/src/mbp/agent/s3.py`; changing

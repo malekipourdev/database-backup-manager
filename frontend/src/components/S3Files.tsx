@@ -37,6 +37,7 @@ import {
   useS3Buckets,
   useS3Objects,
   useShareObject,
+  useVisibility,
 } from "../api/s3";
 import { formatBytes } from "../format";
 import { formatDateTime } from "../i18n";
@@ -45,6 +46,11 @@ import { ConfirmDialog } from "./ConfirmDialog";
 const FOLDER_MARK = "\u{1F4C1}";
 const FILE_MARK = "\u{1F4C4}";
 const PREVIEW_LIMIT = 2 * 1024 * 1024;
+const VIDEO_TYPES: Record<string, string> = {
+  mp4: "video/mp4",
+  webm: "video/webm",
+  ogv: "video/ogg",
+};
 const IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -87,10 +93,13 @@ const fail = (t: TFunction) => (error: unknown) =>
   notifications.show({ color: "red", message: errorMessage(t, error) });
 
 const extension = (name: string) => name.split(".").pop()?.toLowerCase() ?? "";
-const previewKind = (file: S3File): "image" | "text" | null => {
-  if (file.size > PREVIEW_LIMIT) return null;
+const previewKind = (file: S3File): "image" | "video" | "pdf" | "text" | null => {
   const ext = extension(file.name);
-  if (IMAGE_TYPES[ext]) return "image";
+  if (Object.hasOwn(VIDEO_TYPES, ext) && file.size <= 128 * 1024 * 1024) return "video";
+  if (file.size > 32 * 1024 * 1024) return null;
+  if (ext === "pdf") return "pdf";
+  if (Object.hasOwn(IMAGE_TYPES, ext)) return "image";
+  if (file.size > PREVIEW_LIMIT) return null;
   return TEXT_TYPES.has(ext) ? "text" : null;
 };
 
@@ -116,28 +125,34 @@ function Preview({
 }) {
   const { t } = useTranslation();
   const [content, setContent] = useState<
-    { kind: "image"; url: string } | { kind: "text"; text: string } | null
+    { kind: "image" | "video" | "pdf"; url: string } | { kind: "text"; text: string } | null
   >(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let url: string | null = null;
-    let cancelled = false;
-    fetchObject(server, bucket, file.key)
+    const controller = new AbortController();
+    fetchObject(server, bucket, file.key, controller.signal)
       .then((buffer) => {
-        if (cancelled) return;
-        if (previewKind(file) === "image") {
+        if (controller.signal.aborted) return;
+        const kind = previewKind(file);
+        if (kind && kind !== "text") {
+          const ext = extension(file.name);
+          const mime =
+            kind === "pdf"
+              ? "application/pdf"
+              : kind === "video"
+                ? VIDEO_TYPES[ext]
+                : IMAGE_TYPES[ext];
           // The type is set here from the extension, never taken from the stored file.
-          url = URL.createObjectURL(
-            new Blob([buffer], { type: IMAGE_TYPES[extension(file.name)] }),
-          );
-          setContent({ kind: "image", url });
+          url = URL.createObjectURL(new Blob([buffer], { type: mime }));
+          setContent({ kind, url });
         } else {
           setContent({ kind: "text", text: new TextDecoder().decode(buffer).slice(0, 200_000) });
         }
       })
-      .catch((e) => !cancelled && setError(errorMessage(t, e)));
+      .catch((e) => !controller.signal.aborted && setError(errorMessage(t, e)));
     return () => {
-      cancelled = true;
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [server, bucket, file, t]);
@@ -147,11 +162,30 @@ function Preview({
         <Alert color="red">{error}</Alert>
       ) : !content ? (
         <Loader />
+      ) : content.kind === "pdf" ? (
+        <iframe
+          title={file.name}
+          src={content.url}
+          style={{ width: "100%", height: "70vh", border: 0 }}
+        />
+      ) : content.kind === "video" ? (
+        <video
+          controls
+          playsInline
+          src={content.url}
+          style={{ width: "100%", maxHeight: "70vh" }}
+          onError={() => setError(t("s3.files.previewFailed"))}
+        />
       ) : content.kind === "image" ? (
-        <img src={content.url} alt={file.name} style={{ maxWidth: "100%" }} />
+        <img
+          onError={() => setError(t("s3.files.previewFailed"))}
+          src={content.url}
+          alt={file.name}
+          style={{ maxWidth: "100%" }}
+        />
       ) : (
         <Code block style={{ maxHeight: 480, overflow: "auto", whiteSpace: "pre-wrap" }}>
-          {content.text}
+          {"text" in content && content.text}
         </Code>
       )}
     </Modal>
@@ -233,6 +267,29 @@ export function S3Files({
   const names = (buckets.data?.buckets ?? []).map((b) => b.name);
   const current = bucket && names.includes(bucket) ? bucket : (names[0] ?? null);
   const listing = useS3Objects(server, current, prefix);
+  const visibility = useVisibility(server);
+  const bucketPublic = listing.data?.pages[0]?.bucket_public ?? false;
+  const changeVisibility = (publish: boolean, key?: string) => {
+    if (!current || locked) return;
+    const question = key
+      ? publish
+        ? "confirmFile"
+        : "revokeFile"
+      : publish
+        ? "confirmBucket"
+        : "revokeBucket";
+    if (!window.confirm(t(`s3.files.${question}`, { name: key ?? current }))) return;
+    visibility.mutate({ bucket: current, key: key ?? null, public: publish }, { onError: fail(t) });
+  };
+  const copyLink = async (path: string) => {
+    const url = new URL(path, window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(url);
+      notifications.show({ color: "green", message: t("s3.files.copied") });
+    } catch {
+      window.prompt(t("s3.files.copyLink"), url);
+    }
+  };
   const makeFolder = useMakeFolder(server);
   const deleteObject = useDeleteObject(server);
   const deleteFolder = useDeleteFolder(server);
@@ -362,6 +419,24 @@ export function S3Files({
         </Group>
       </Group>
 
+      {listing.data && (
+        <Group gap="xs">
+          <Badge color={bucketPublic ? "orange" : "gray"}>
+            {t(bucketPublic ? "s3.files.publicBucket" : "s3.files.privateBucket")}
+          </Badge>
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={locked || visibility.isPending}
+            onClick={() => changeVisibility(!bucketPublic)}
+          >
+            {t(bucketPublic ? "s3.files.hideBucket" : "s3.files.showBucket")}
+          </Button>
+          <Text size="xs" c="dimmed">
+            {t(bucketPublic ? "s3.files.bucketHint" : "s3.files.fileHint")}
+          </Text>
+        </Group>
+      )}
       <Breadcrumbs dir="ltr" separator="/">
         <Anchor component="button" type="button" onClick={() => setPrefix("")}>
           {current}
@@ -503,7 +578,26 @@ export function S3Files({
                     <Table.Td>{formatBytes(file.size, t, i18n.language)}</Table.Td>
                     <Table.Td>{formatDateTime(file.modified, i18n.language)}</Table.Td>
                     <Table.Td>
-                      <Group gap="xs" justify="flex-end" wrap="nowrap">
+                      <Group gap="xs" justify="flex-end" wrap="wrap">
+                        {file.public_url && (
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            onClick={() => copyLink(file.public_url!)}
+                          >
+                            {t("s3.files.copyLink")}
+                          </Button>
+                        )}
+                        {(!bucketPublic || file.published) && (
+                          <Button
+                            size="compact-xs"
+                            variant="default"
+                            disabled={locked || visibility.isPending}
+                            onClick={() => changeVisibility(!file.published, file.key)}
+                          >
+                            {t(file.published ? "s3.files.hideFile" : "s3.files.showFile")}
+                          </Button>
+                        )}
                         {previewKind(file) && (
                           <Button
                             size="compact-xs"

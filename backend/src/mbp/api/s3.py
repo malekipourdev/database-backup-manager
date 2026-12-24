@@ -5,18 +5,21 @@ from urllib.parse import quote
 
 import anyio
 from fastapi import APIRouter, Depends, Path, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from mbp.api.containers import get_server
+from mbp.api.errors import ApiError
 from mbp.api.schemas import WebJob, WebKind
 from mbp.apiaccess.keys import Actor, current_actor
 from mbp.db import get_db
 from mbp.models import Server
+from mbp.models.s3 import S3Public, S3Space
 from mbp.s3space.service import S3Service
 
 router = APIRouter(tags=["s3"])
+public_router = APIRouter()
 
 SpaceState = Literal["none", "installing", "running", "stopped", "unhealthy", "failed", "removed"]
 
@@ -121,6 +124,8 @@ class S3Folder(BaseModel):
 
 
 class S3File(BaseModel):
+    public_url: str | None = None
+    published: bool = False
     key: str
     name: str
     size: int
@@ -128,6 +133,7 @@ class S3File(BaseModel):
 
 
 class S3Listing(BaseModel):
+    bucket_public: bool = False
     prefix: str
     folders: list[S3Folder]
     files: list[S3File]
@@ -422,3 +428,78 @@ def space_action(
     svc: S3Service = Depends(service),
 ) -> dict:
     return svc.act(action, actor=who.name, source=who.source)
+
+
+class Visibility(BaseModel):
+    public: bool
+    key: str | None = Field(min_length=1, max_length=1024)
+
+
+@router.put("/s3/buckets/{name}/visibility", status_code=204)
+def visibility(
+    body: Visibility,
+    name: str = BucketName,
+    who: Actor = Depends(current_actor),
+    svc: S3Service = Depends(service),
+) -> None:
+    svc.visibility(name, body.key, body.public, actor=who.name, source=who.source)
+
+
+INLINE = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "avif": "image/avif",
+    "bmp": "image/bmp",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "ogv": "video/ogg",
+    "pdf": "application/pdf",
+}
+
+
+@public_router.api_route("/public/s3/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+def public_file(
+    request: Request,
+    token: str = Path(pattern="^[a-f0-9]{48}$"),
+    key: str = Query(min_length=1, max_length=1024),
+    db: Session = Depends(get_db),
+):
+    missing = ApiError(404, "s3_object_not_found")
+    link = db.get(S3Public, token)
+    if not link or (link.key and link.key != key):
+        raise missing
+    space = db.get(S3Space, link.space_id)
+    if not space:
+        raise missing
+    server = db.get(Server, space.server_id)
+    if not server:
+        raise missing
+    try:
+        info, response = service(request, db, server).public_download(link, key)
+    except ApiError as exc:
+        raise missing from exc
+
+    def chunks():
+        try:
+            yield from response.iter_raw(128 * 1024)
+        finally:
+            response.close()
+
+    mime = INLINE.get(key.rsplit(".", 1)[-1].lower())
+    headers = {
+        "Content-Length": str(info["size"]),
+        "Cache-Control": "no-store",
+        "Content-Disposition": "inline" if mime else "attachment",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": "*",
+    }
+    if request.method == "HEAD":
+        response.close()
+        return Response(headers=headers, media_type=mime or "application/octet-stream")
+    return StreamingResponse(
+        chunks(), headers=headers, media_type=mime or "application/octet-stream"
+    )

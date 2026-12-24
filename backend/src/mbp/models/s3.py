@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mbp.db import Base, UTCDateTime, utcnow
@@ -61,3 +61,17 @@ class S3Action(Base):
     # "ok" or an error code
     result: Mapped[str] = mapped_column(String(64), nullable=False)
     detail: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class S3Public(Base):
+    """An empty key publishes every object at this bucket alias."""
+
+    __tablename__ = "s3_public"
+    __table_args__ = (UniqueConstraint("space_id", "bucket_id", "bucket", "key_hash"),)
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    space_id: Mapped[int] = mapped_column(ForeignKey("s3_spaces.id", ondelete="CASCADE"))
+    bucket: Mapped[str] = mapped_column(String(63))
+    bucket_id: Mapped[str] = mapped_column(String(128))
+    key: Mapped[str] = mapped_column(String(1024))
+    key_hash: Mapped[str] = mapped_column(String(64))
