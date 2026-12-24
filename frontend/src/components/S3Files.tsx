@@ -268,6 +268,7 @@ export function S3Files({
   const current = bucket && names.includes(bucket) ? bucket : (names[0] ?? null);
   const listing = useS3Objects(server, current, prefix);
   const visibility = useVisibility(server);
+  const canShare = Boolean(space.share_origin || space.domain_https);
   const bucketPublic = listing.data?.pages[0]?.bucket_public ?? false;
   const changeVisibility = (publish: boolean, key?: string) => {
     if (!current || locked) return;
@@ -615,7 +616,7 @@ export function S3Files({
                         >
                           {t("s3.files.download")}
                         </Button>
-                        {space.domain_https && (
+                        {canShare && (
                           <Button
                             size="compact-xs"
                             variant="default"
@@ -660,7 +661,7 @@ export function S3Files({
         )}
       </Paper>
 
-      {!space.domain_https && (
+      {!canShare && (
         <Badge variant="light" color="gray" size="sm" style={{ alignSelf: "flex-start" }}>
           {t("s3.files.noShare")}
         </Badge>

@@ -144,6 +144,8 @@ class S3Service:
             "endpoint": self._endpoint(row, https),
             "domain": row.domain if row else None,
             "domain_https": https,
+            "share_origin": row.share_origin if row else None,
+            "public_origin": row.public_origin if row else None,
             "web_kind": row.web_kind if row else None,
             # Published on the host's loopback interface, as a web server needs (None: unknown).
             "loopback": live.get("loopback") if live else None,
@@ -300,7 +302,16 @@ class S3Service:
     def buckets(self) -> list[dict]:
         hidden = self._internal_id()
         buckets = self._admin("buckets/list")["buckets"]
+        row = self.repo.get(self.server.id)
+        published = set(
+            self.db.execute(
+                select(S3Public.bucket_id, S3Public.bucket).where(
+                    S3Public.space_id == row.id, S3Public.key == ""
+                )
+            )
+        )
         for bucket in buckets:
+            bucket["bucket_public"] = (bucket["id"], bucket["name"]) in published
             bucket["keys"] = [k for k in bucket.get("keys", []) if k["id"] != hidden]
         return buckets
 
@@ -546,7 +557,7 @@ class S3Service:
         links = list(self.db.scalars(self._links(bucket).where(S3Public.key.in_(["", *keys]))))
         bucket_id = self._bucket_id(bucket) if links else None
         tokens = {link.key: link.token for link in links if link.bucket_id == bucket_id}
-        origin = get_settings().s3_public_origin
+        origin = self.repo.get(self.server.id).public_origin or get_settings().s3_public_origin
 
         def describe(f):
             key = f["key"]
@@ -652,12 +663,13 @@ class S3Service:
 
         def work() -> dict:
             row = self.repo.get(self.server.id)
-            if row is None or not row.domain or not self._https(row):
+            endpoint = row.share_origin if row else None
+            if not endpoint and row and row.domain and self._https(row):
+                endpoint = f"https://{row.domain}"
+            if not endpoint:
                 raise ApiError(409, "s3_no_public_endpoint")
             self._files(bucket, "head", key=key)
-            result = self._files(
-                bucket, "share", key=key, endpoint=f"https://{row.domain}", expires=expires
-            )
+            result = self._files(bucket, "share", key=key, endpoint=endpoint, expires=expires)
             return {"url": result["url"], "expires_in": expires}
 
         return self._run("object_share", actor, source, work, target=f"{bucket}/{key}", view=False)
@@ -741,3 +753,30 @@ class S3Service:
                 prefix is not None and link.key.startswith(prefix)
             ):
                 self.db.delete(link)
+
+    def set_origins(self, share: str, public: str, *, actor: str, source: str):
+        """Operator-managed HTTPS endpoints. No probes or changes to host configuration."""
+
+        def normalize(value: str):
+            value = value.strip().lower().removeprefix("https://").removesuffix("/")
+            if not value:
+                return None
+            host, _, port = value.partition(":")
+            if (
+                not DOMAIN_RE.fullmatch(host)
+                or len(host) > 253
+                or (
+                    ":" in value
+                    and (not re.fullmatch("[0-9]{1,5}", port) or not 1 <= int(port) <= 65535)
+                )
+            ):
+                raise ApiError(422, "invalid_domain")
+            suffix = f":{int(port)}" if port and int(port) != 443 else ""
+            return f"https://{host}{suffix}"
+
+        def work():
+            self._token()
+            row = self.repo.get(self.server.id)
+            row.share_origin, row.public_origin = normalize(share), normalize(public)
+
+        return self._run("link_origins", actor, source, work)

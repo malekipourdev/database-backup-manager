@@ -26,6 +26,8 @@ class S3Space(Base):
     # The domain the host's web server serves the space on (nginx or Apache, set up from the
     # panel), the web server's kind and the site file it created; all NULL without a domain.
     domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    share_origin: Mapped[str | None] = mapped_column(String(270))
+    public_origin: Mapped[str | None] = mapped_column(String(270))
     web_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     web_site_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # The panel's own access key, to show and manage the files in the space; the secret is

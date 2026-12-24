@@ -29,6 +29,7 @@ import {
   useS3KeyList,
   useSetGrant,
   useSetLimits,
+  useVisibility,
 } from "../api/s3";
 import { formatBytes } from "../format";
 import { formatNumber } from "../i18n";
@@ -259,6 +260,7 @@ export function S3Buckets({ server, locked }: { server: number | null; locked: b
   const lang = i18n.language;
   const buckets = useS3Buckets(server, true);
   const remove = useDeleteBucket(server);
+  const visibility = useVisibility(server);
   const [creating, setCreating] = useState(false);
   const [limits, setLimits] = useState<S3Bucket | null>(null);
   const [access, setAccess] = useState<string | null>(null);
@@ -304,7 +306,14 @@ export function S3Buckets({ server, locked }: { server: number | null; locked: b
               {rows.map((bucket) => (
                 <Table.Tr key={bucket.id}>
                   <Table.Td dir="ltr" fw={500}>
-                    {bucket.name}
+                    <Group gap="xs">
+                      <span>{bucket.name}</span>
+                      <Badge color={bucket.bucket_public ? "orange" : "gray"}>
+                        {t(
+                          bucket.bucket_public ? "s3.files.publicBucket" : "s3.files.privateBucket",
+                        )}
+                      </Badge>
+                    </Group>
                   </Table.Td>
                   <Table.Td>
                     {t("s3.buckets.usageValue", {
@@ -320,6 +329,36 @@ export function S3Buckets({ server, locked }: { server: number | null; locked: b
                   </Table.Td>
                   <Table.Td>
                     <Group gap="xs" justify="flex-end" wrap="nowrap">
+                      <Button
+                        size="xs"
+                        variant="default"
+                        disabled={locked || visibility.isPending}
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              t(
+                                bucket.bucket_public
+                                  ? "s3.files.revokeBucket"
+                                  : "s3.files.confirmBucket",
+                                { name: bucket.name },
+                              ),
+                            )
+                          )
+                            return;
+                          visibility.mutate(
+                            { bucket: bucket.name, key: null, public: !bucket.bucket_public },
+                            {
+                              onError: (error) =>
+                                notifications.show({
+                                  color: "red",
+                                  message: errorMessage(t, error),
+                                }),
+                            },
+                          );
+                        }}
+                      >
+                        {t(bucket.bucket_public ? "s3.files.hideBucket" : "s3.files.showBucket")}
+                      </Button>
                       <Button size="xs" variant="default" onClick={() => setAccess(bucket.name)}>
                         {t("s3.buckets.access")}
                       </Button>

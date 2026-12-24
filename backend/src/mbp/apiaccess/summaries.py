@@ -90,6 +90,7 @@ SUMMARIES: dict[str, str] = {
     "POST /s3/install": "Install the S3 space (one per server)",
     "POST /s3/delete-data": "Delete a removed space's data; the body names the server",
     "POST /s3/{action}": "`start`, `stop` or `remove` (remove keeps the data)",
+    "PUT /s3/origins": "Set external HTTPS origins for temporary and public links",
     "PUT /s3/domain": "Serve the space on a domain through the server's nginx or Apache",
     "POST /s3/domain/certificate": "Get its Let's Encrypt certificate (a job; poll it)",
     "DELETE /s3/domain": "Stop serving the space on its domain",

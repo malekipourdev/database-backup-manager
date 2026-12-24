@@ -24,6 +24,7 @@ import {
   type S3Space,
   s3Keys,
   useIssueCertificate,
+  useLinkOrigins,
   useRemoveDomain,
   useSetDomain,
 } from "../api/s3";
@@ -35,6 +36,8 @@ const fail = (t: TFunction) => (error: unknown) =>
   notifications.show({ color: "red", message: errorMessage(t, error) });
 
 const EXAMPLE_DOMAIN = `s3.example.com`;
+const EXAMPLE_S3_ORIGIN = "https://s3.example.org";
+const EXAMPLE_MEDIA_ORIGIN = "https://cdn.example.org";
 
 function Certificate({
   server,
@@ -97,7 +100,75 @@ function Certificate({
   );
 }
 
-export function S3Domain({
+type DomainProps = { server: number | null; space: S3Space; locked: boolean };
+
+export function S3Domain(props: DomainProps) {
+  const { t } = useTranslation();
+  const { server, space, locked } = props;
+  const save = useLinkOrigins(server);
+  const [share, setShare] = useState(space.share_origin ?? "");
+  const [direct, setDirect] = useState(space.public_origin ?? "");
+  return (
+    <Stack>
+      <Paper withBorder p="lg">
+        <Stack gap="sm">
+          <Title order={4}>{t("s3.domain.externalTitle")}</Title>
+          <Text size="sm" c="dimmed">
+            {t("s3.domain.externalHint")}
+          </Text>
+          <TextInput
+            dir="ltr"
+            label={t("s3.domain.temporary")}
+            description={t("s3.domain.temporaryHint")}
+            placeholder={EXAMPLE_S3_ORIGIN}
+            value={share}
+            onChange={(e) => setShare(e.currentTarget.value)}
+            disabled={locked || save.isPending}
+          />
+          <TextInput
+            dir="ltr"
+            label={t("s3.domain.permanent")}
+            description={t("s3.domain.permanentHint")}
+            placeholder={EXAMPLE_MEDIA_ORIGIN}
+            value={direct}
+            onChange={(e) => setDirect(e.currentTarget.value)}
+            disabled={locked || save.isPending}
+          />
+          <Group>
+            <Button
+              loading={save.isPending}
+              disabled={locked}
+              onClick={() =>
+                save.mutate(
+                  { share_origin: share.trim(), public_origin: direct.trim() },
+                  {
+                    onError: fail(t),
+                    onSuccess: (updated) => {
+                      setShare(updated.share_origin ?? "");
+                      setDirect(updated.public_origin ?? "");
+                      notifications.show({ color: "green", message: t("s3.domain.savedOrigins") });
+                    },
+                  },
+                )
+              }
+            >
+              {t("s3.domain.saveOrigins")}
+            </Button>
+          </Group>
+        </Stack>
+      </Paper>
+      {space.share_origin && !space.domain ? (
+        <Alert color="blue">
+          {t("s3.domain.manualActive")} <Code dir="ltr">{space.share_origin}</Code>
+        </Alert>
+      ) : (
+        <ManagedDomain {...props} />
+      )}
+    </Stack>
+  );
+}
+
+function ManagedDomain({
   server,
   space,
   locked,

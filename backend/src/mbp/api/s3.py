@@ -48,6 +48,8 @@ class S3SpaceOut(BaseModel):
     # certificate (None: no domain, or the web server could not be asked).
     domain: str | None
     domain_https: bool | None
+    share_origin: str | None
+    public_origin: str | None
     web_kind: str | None
     # Published on the host's loopback interface, as a web server needs (None: unknown).
     loopback: bool | None
@@ -93,6 +95,7 @@ class S3KeyAccess(BaseModel):
 
 
 class S3Bucket(BaseModel):
+    bucket_public: bool = False
     id: str
     name: str
     created: datetime | None
@@ -503,3 +506,15 @@ def public_file(
     return StreamingResponse(
         chunks(), headers=headers, media_type=mime or "application/octet-stream"
     )
+
+
+class LinkOrigins(BaseModel):
+    share_origin: str = Field(max_length=275)
+    public_origin: str = Field(max_length=275)
+
+
+@router.put("/s3/origins", response_model=S3SpaceOut)
+def origins(
+    body: LinkOrigins, who: Actor = Depends(current_actor), svc: S3Service = Depends(service)
+):
+    return svc.set_origins(body.share_origin, body.public_origin, actor=who.name, source=who.source)

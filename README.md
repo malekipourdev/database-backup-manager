@@ -918,12 +918,19 @@ removes the space. The **Buckets** and **Access keys** tabs manage what is insid
   sandbox policy so stored HTML never runs in the panel. Changes and downloads are audited and
   follow the server's read-only setting. Share links are presigned URLs for the HTTPS domain
   (10 minutes to 7 days). Behind your own nginx, raise `client_max_body_size` for big uploads.
+- **External nginx or Incus.** In **Domain → External proxy and link settings**, enter the
+  public HTTPS origin that serves the Garage API (for example `https://s3.example.org`) under
+  **Temporary links**. Preserve the request Host, path and query string through the proxy.
+  The TLS certificate may be on the host or at the edge. No certificate discovery or host
+  edits are required. Leave **Permanent links** blank to serve media from the panel.
+  Under **Files → Share link**, choose a lifetime up to seven days for a signed link.
+  Clear both fields and save to restore defaults. Settings are per server.
 - **Permanent links.** In **Files**, choose **Publish file** and **Copy direct link**. Use the
   entire URL as an image's `src`, including `?key=...`. Anyone with this link can read the
   current contents of this path without signing in. Replacing the file updates the same URL.
   **Revoke file link** invalidates the link. Deleting via the panel clears the file grant.
   External S3 writes and deletes do not clear grants. Presigned links expire independently.
-- **Publish bucket** lets anyone with a bucket link read *any known key*, including future uploads.
+- **Publish bucket** in **Buckets** or **Files** lets anyone with a bucket link read *any known key*, including future uploads.
   This does not give permission to list or write. **Make bucket private** revokes bucket links.
   Individually published files remain public until their own links are revoked. To keep one
   file private, leave the bucket private and publish only the files you intend to share.
@@ -938,7 +945,9 @@ removes the space. The **Buckets** and **Access keys** tabs manage what is insid
   404 for all other paths on a dedicated media host. To reuse the existing S3 hostname on
   the same host, add only this location ahead of the Garage proxy and keep the other paths
   unchanged. Reserve this prefix and recheck it if the panel regenerates the virtual host.
-  Substitute the configured panel port if it differs from 8080.
+  Substitute the configured panel port if it differs from 8080. When the panel runs in Incus,
+  use the same reachable upstream as the existing panel proxy, not the host loopback address
+  unless you have forwarded it. Do not expose the agent or backend port.
 
   ```nginx
   location ^~ /api/public/s3/ {
@@ -952,8 +961,9 @@ removes the space. The **Buckets** and **Access keys** tabs manage what is insid
   }
   ```
 
-  Test and reload nginx, set `MBP_S3_PUBLIC_ORIGIN=https://cdn.example.org` in the panel's
-  `.env` to the actual HTTPS origin (no trailing slash), then recreate the backend.
+  Test and reload nginx, then enter the media origin in **Domain → Permanent links**.
+  An optional global fallback is `MBP_S3_PUBLIC_ORIGIN=https://cdn.example.org` in the
+  panel's `.env`. Recreate the backend after editing environment variables.
   Preserve query strings and disable CDN caching for this path so revocations take effect.
   Verify the copied link in a signed-out browser. Never put an S3 secret in client-side code.
 - **Learn it in the panel.** *Help → Remote storage and retention* has step-by-step articles for

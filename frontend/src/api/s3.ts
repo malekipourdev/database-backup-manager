@@ -29,6 +29,8 @@ export interface S3Space {
   /** The domain the server's web server serves the space on, and whether it has a valid certificate. */
   domain: string | null;
   domain_https: boolean | null;
+  share_origin?: string | null;
+  public_origin?: string | null;
   web_kind: "nginx" | "apache" | null;
   /** Published on the server's loopback interface, as a web server needs (null: unknown). */
   loopback: boolean | null;
@@ -43,6 +45,7 @@ export interface S3KeyAccess {
 }
 
 export interface S3Bucket {
+  bucket_public?: boolean;
   id: string;
   name: string;
   created: string | null;
@@ -412,5 +415,11 @@ export function useVisibility(server: ServerRef) {
         method: "PUT",
         body,
       }),
+  );
+}
+
+export function useLinkOrigins(server: ServerRef) {
+  return useStorageChange((body: { share_origin: string; public_origin: string }) =>
+    apiFetch<S3Space>(withServer("/s3/origins", server), { method: "PUT", body }),
   );
 }
