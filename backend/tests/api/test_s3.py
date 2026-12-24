@@ -777,7 +777,13 @@ def test_files_the_panels_own_key_is_made_once_granted_and_never_listed(auth_cli
     bucket = space_with_bucket(auth_client, fake)
     page = auth_client.get(f"/api/s3/buckets/{bucket}/objects")
     assert page.status_code == 200, page.text
-    assert page.json() == {"prefix": "", "folders": [], "files": [], "next_token": None}
+    assert page.json() == {
+        "bucket_public": False,
+        "prefix": "",
+        "folders": [],
+        "files": [],
+        "next_token": None,
+    }
     # The first call was refused, the key was granted read and write, and the call repeated.
     paths = [path for path, _ in fake.object_calls]
     assert paths == ["list", "list"]
@@ -878,6 +884,9 @@ def test_files_changes_are_audited_and_follow_the_read_only_rule(auth_client, fa
         "containers_read_only"
     )
     assert auth_client.delete(f"{base}/objects?key=f/").json()["code"] == "containers_read_only"
+    assert (
+        auth_client.put(f"{base}/visibility", json={"public": True, "key": None}).status_code == 403
+    )
     # Looking is still allowed.
     assert auth_client.get(f"{base}/objects").status_code == 200
 
@@ -925,3 +934,98 @@ def test_files_routes_need_a_session(client):
         ("POST", "/api/s3/buckets/x/share"),
     ):
         assert client.request(method, path).status_code == 401, path
+
+
+def test_public_file_and_bucket(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    key = "عکس +&.png"
+    for name in [key, "other.html"]:
+        auth_client.put(f"{base}/upload", params={"key": name}, content=b"test")
+
+    def listing():
+        page = auth_client.get(f"{base}/objects").json()
+        return {f["key"]: f["public_url"] for f in page["files"]}
+
+    def visibility(public, target=None):
+        assert (
+            auth_client.put(
+                f"{base}/visibility", json={"public": public, "key": target}
+            ).status_code
+            == 204
+        )
+
+    assert listing()[key] is None
+    visibility(True, key)
+    link = listing()[key]
+    assert auth_client.get(link.split("?")[0], params={"key": "other.html"}).status_code == 404
+    visibility(True)
+    other = listing()["other.html"]
+    assert auth_client.get(other).headers["content-disposition"] == "attachment"
+    visibility(False)
+    assert auth_client.get(other).status_code == 404
+    assert auth_client.head(link).headers["content-length"] == "4"
+    got = auth_client.get(link)
+    assert got.content == b"test"
+    assert got.headers["content-type"] == "image/png"
+    visibility(False, key)
+    assert auth_client.get(link).status_code == 404
+    visibility(True, key)
+    fresh = listing()[key]
+    assert fresh != link
+    auth_client.delete(f"{base}/objects", params={"key": key})
+    auth_client.put(f"{base}/upload", params={"key": key}, content=b"replacement")
+    assert auth_client.get(fresh).status_code == 404
+    visibility(True, key)
+    final = listing()[key]
+    auth_client.cookies.clear()
+    assert auth_client.get(final).content == b"replacement"
+    assert auth_client.put(f"{base}/visibility", json={"public": True}).status_code == 401
+
+
+def test_public_links_require_explicit_scope_and_same_bucket(auth_client, fake, monkeypatch):
+    from mbp.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "s3_public_origin", "https://cdn.example.org")
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    # A missing or misspelled key must never publish the entire bucket.
+    assert auth_client.put(f"{base}/visibility", json={"public": True}).status_code == 422
+    publish = {"public": True, "key": None}
+    assert auth_client.put(f"{base}/visibility", json=publish).status_code == 204
+    auth_client.put(f"{base}/upload", params={"key": "1/Capture001.png"}, content=b"png")
+    page = auth_client.get(f"{base}/objects", params={"prefix": "1/"}).json()
+    assert page["bucket_public"]
+    link = page["files"][0]["public_url"]
+    assert link.startswith("https://cdn.example.org/api/public/s3/")
+    assert link.endswith("?key=1%2FCapture001.png")
+    assert auth_client.get(link).content == b"png"
+    original = fake._bucket
+    monkeypatch.setattr(fake, "_bucket", lambda name: {**original(name), "id": "new-bucket"})
+    assert auth_client.get(link).status_code == 404
+    assert not auth_client.get(f"{base}/objects").json()["bucket_public"]
+
+
+def test_external_proxy_origins_without_managed_certificate(auth_client, fake):
+    bucket = space_with_bucket(auth_client, fake)
+    base = f"/api/s3/buckets/{bucket}"
+    auth_client.put(f"{base}/upload?key=a.png", content=b"image")
+    settings = {"share_origin": "https://s3.example.org/", "public_origin": "cdn.example.org"}
+    result = auth_client.put("/api/s3/origins", json=settings)
+    assert result.json()["share_origin"] == "https://s3.example.org"
+    assert result.json()["domain"] is None
+    body = {"key": "a.png", "expires_in": 604800}
+    link = auth_client.post(f"{base}/share", json=body)
+    assert link.json()["url"].startswith("https://s3.example.org/media/a.png?")
+    assert link.json()["expires_in"] == 604800
+    auth_client.put(f"{base}/visibility", json={"public": True, "key": None})
+    assert auth_client.get("/api/s3/buckets").json()["buckets"][0]["bucket_public"]
+    file = auth_client.get(f"{base}/objects").json()["files"][0]
+    assert file["public_url"].startswith("https://cdn.example.org/api/public/s3/")
+    for bad in ["http://example.org", "https://user@host.org", "example.org/path"]:
+        assert (
+            auth_client.put("/api/s3/origins", json={**settings, "public_origin": bad}).status_code
+            == 422
+        )
+    auth_client.put("/api/s3/origins", json={"share_origin": "", "public_origin": ""})
+    assert auth_client.post(f"{base}/share", json=body).status_code == 409

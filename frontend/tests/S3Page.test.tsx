@@ -173,6 +173,7 @@ describe("S3 buckets and keys", () => {
     page();
     await userEvent.click(await screen.findByRole("tab", { name: "Buckets" }));
     expect(await screen.findByText("app-one")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish bucket" })).toBeInTheDocument();
     expect(screen.getByText(/3 objects/)).toBeInTheDocument();
     expect(screen.getByText("5 GB")).toBeInTheDocument();
   });
@@ -312,6 +313,31 @@ describe("S3 domain", () => {
       return { status: 200, body: current() };
     });
   }
+
+  it("saves an external S3 origin without installing a virtual host", async () => {
+    let current = RUNNING;
+    const fetchMock = domainPage(
+      () => current,
+      (path, init) => {
+        if (path !== "/api/s3/origins" || init.method !== "PUT") return null;
+        current = { ...RUNNING, share_origin: "https://s3.example.org" };
+        return { status: 200, body: current };
+      },
+    );
+    page();
+    await userEvent.click(await screen.findByRole("tab", { name: "Domain" }));
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: /Temporary links/ }),
+      "https://s3.example.org",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save link settings" }));
+    expect(await screen.findByText(/Temporary links use your external proxy/)).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT")!;
+    expect(JSON.parse(String(call[1]?.body))).toEqual({
+      share_origin: "https://s3.example.org",
+      public_origin: "",
+    });
+  });
 
   it("sets up a domain on the chosen web server", async () => {
     let space = RUNNING;
@@ -610,12 +636,60 @@ describe("S3 files", () => {
     expect(await screen.findByText(/size or object limit is reached/)).toBeInTheDocument();
   });
 
+  it("publishes just the selected file and copies its permanent link", async () => {
+    let published = false;
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    try {
+      files(RUNNING, (path, init) => {
+        if (path.endsWith("/visibility") && init.method === "PUT") {
+          const body = JSON.parse(String(init.body));
+          published = body.public === true && body.key === "readme.txt";
+          return { status: 204 };
+        }
+        if (published && path.endsWith("/objects")) {
+          const data = listing("");
+          return {
+            status: 200,
+            body: {
+              ...data,
+              files: [
+                {
+                  ...data.files[0],
+                  published: true,
+                  public_url: "https://cdn.example.org/api/public/s3/example?key=readme.txt",
+                },
+              ],
+            },
+          };
+        }
+        return null;
+      });
+      await open();
+      await user.click(await screen.findByRole("button", { name: "Publish file" }));
+      await user.click(await screen.findByRole("button", { name: "Copy direct link" }));
+      expect(writeText).toHaveBeenCalledWith(
+        "https://cdn.example.org/api/public/s3/example?key=readme.txt",
+      );
+    } finally {
+      confirm.mockRestore();
+      writeText.mockRestore();
+    }
+  });
+
   it("offers share links only when the space has an HTTPS domain", async () => {
     files(RUNNING);
     await open();
     await screen.findByText("readme.txt");
     expect(screen.queryByRole("button", { name: "Share link" })).not.toBeInTheDocument();
     expect(screen.getByText(/need the space's HTTPS domain/)).toBeInTheDocument();
+  });
+
+  it("offers signed links through an external proxy without a managed certificate", async () => {
+    files({ ...RUNNING, share_origin: "https://s3.example.org" });
+    await open();
+    expect(await screen.findByRole("button", { name: "Share link" })).toBeInTheDocument();
   });
 
   it("makes a share link for a chosen time", async () => {

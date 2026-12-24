@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     admin_username: str | None = None
     admin_password: SecretStr | None = None
     database_url: str = "sqlite:////data/mbp.db"
+    s3_public_origin: str = Field(default="", pattern=r"^(https://[a-zA-Z0-9.-]+)?$")
     cookie_secure: bool = True
     session_idle_minutes: int = 30
     connect_timeout_seconds: int = 10

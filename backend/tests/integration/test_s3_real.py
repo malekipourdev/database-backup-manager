@@ -112,6 +112,7 @@ def test_buckets_keys_and_what_each_key_may_do(space):
     space.install(token, secrets.token_hex(32))
 
     bucket = space.create_bucket(token, "app-one", 1_000_000, None)
+    assert space.bucket_info(token, "app-one")["id"] == bucket["id"]
     assert (bucket["name"], bucket["max_size"], bucket["keys"]) == ("app-one", 1_000_000, [])
     with pytest.raises(DockerError) as twice:
         space.create_bucket(token, "app-one", None, None)

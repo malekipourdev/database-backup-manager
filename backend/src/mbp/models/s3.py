@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mbp.db import Base, UTCDateTime, utcnow
@@ -26,6 +26,8 @@ class S3Space(Base):
     # The domain the host's web server serves the space on (nginx or Apache, set up from the
     # panel), the web server's kind and the site file it created; all NULL without a domain.
     domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    share_origin: Mapped[str | None] = mapped_column(String(270))
+    public_origin: Mapped[str | None] = mapped_column(String(270))
     web_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     web_site_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # The panel's own access key, to show and manage the files in the space; the secret is
@@ -61,3 +63,17 @@ class S3Action(Base):
     # "ok" or an error code
     result: Mapped[str] = mapped_column(String(64), nullable=False)
     detail: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class S3Public(Base):
+    """An empty key publishes every object at this bucket alias."""
+
+    __tablename__ = "s3_public"
+    __table_args__ = (UniqueConstraint("space_id", "bucket_id", "bucket", "key_hash"),)
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    space_id: Mapped[int] = mapped_column(ForeignKey("s3_spaces.id", ondelete="CASCADE"))
+    bucket: Mapped[str] = mapped_column(String(63))
+    bucket_id: Mapped[str] = mapped_column(String(128))
+    key: Mapped[str] = mapped_column(String(1024))
+    key_hash: Mapped[str] = mapped_column(String(64))

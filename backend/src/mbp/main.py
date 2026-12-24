@@ -136,10 +136,11 @@ def create_app() -> FastAPI:
     )
     register_error_handlers(app)
 
-    # Unauthenticated: health check (no data), login, and the external API's documentation.
+    # Unauthenticated: health, login, published S3 objects and external API docs.
     # Everything else requires a valid session and the CSRF header,
     # or, under /api/v1, an API key with the needed scope.
     app.include_router(health.router, prefix=API_PREFIX)
+    app.include_router(s3.public_router, prefix=API_PREFIX)
     app.include_router(auth.public_router, prefix=API_PREFIX)
     # Then what the user may do (their level on the route's area) and where (their servers).
     protected = [

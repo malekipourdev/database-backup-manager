@@ -351,6 +351,9 @@ class S3Manager:
         self._checked_bucket(name)
         return self._admin(token, "GET", f"/v2/GetBucketInfo?globalAlias={name}")
 
+    def bucket_info(self, token: str, name: str) -> dict:
+        return self._bucket_view(self._bucket_info(token, name))
+
     def list_buckets(self, token: str) -> list[dict]:
         listed = self._admin(token, "GET", "/v2/ListBuckets")
         infos = [self._admin(token, "GET", f"/v2/GetBucketInfo?id={item['id']}") for item in listed]

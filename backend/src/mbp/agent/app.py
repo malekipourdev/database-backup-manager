@@ -114,6 +114,10 @@ class S3Admin(BaseModel):
     admin_token: str = Field(min_length=32, max_length=128)
 
 
+class S3BucketList(S3Admin):
+    name: str | None = Field(default=None, max_length=63)
+
+
 class S3BucketCreate(S3Admin):
     name: str = Field(max_length=63)
     max_size: int | None = Field(default=None, ge=0, le=2**50)
@@ -610,7 +614,9 @@ def create_agent_app(
         return result
 
     @app.post("/v1/s3/admin/buckets/list", dependencies=auth)
-    def s3_buckets(body: S3Admin) -> dict:
+    def s3_buckets(body: S3BucketList) -> dict:
+        if body.name is not None:
+            return {"buckets": [s3.bucket_info(body.admin_token, body.name)]}
         return {"buckets": s3.list_buckets(body.admin_token)}
 
     @app.post("/v1/s3/admin/buckets/create", dependencies=auth)
